@@ -19894,7 +19894,13 @@ var AddonReport = exports_external.object({
   knownBadContext: exports_external.array(KnownBadHit).optional(),
   knownBadUnread: KnownBadUnread.optional(),
   fileCheckOnly: exports_external.literal(true).optional(),
-  repoKnownBad: exports_external.array(exports_external.object({ name: exports_external.string(), type: AddonType, path: exports_external.string(), contentHash: exports_external.string() })).optional(),
+  repoKnownBad: exports_external.array(exports_external.object({
+    name: exports_external.string(),
+    type: AddonType,
+    path: exports_external.string(),
+    contentHash: exports_external.string(),
+    why: exports_external.enum(["file", "command", "both"]).optional()
+  })).optional(),
   repoMalware: exports_external.object({ families: exports_external.array(exports_external.object({ name: exports_external.string(), poc: exports_external.boolean() })) }).optional(),
   repoKnownBadCount: exports_external.number().int().positive().optional(),
   mcpServerReports: exports_external.array(McpServerReport).optional(),
