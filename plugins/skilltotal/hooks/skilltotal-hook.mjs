@@ -22569,6 +22569,7 @@ var RepoAddon = exports_external.object({
   lastSeenAt: Timestamp,
   removedAt: Timestamp.nullable()
 });
+var AddonNotScanned = exports_external.enum(["repo_unprotected", "scan_limit"]);
 var OrgAddon = exports_external.object({
   versionIdentity: ContentHash,
   name: exports_external.string(),
@@ -22578,6 +22579,7 @@ var OrgAddon = exports_external.object({
   reviewStatus: ReviewStatus.nullable(),
   decision: Decision,
   scannable: exports_external.boolean(),
+  notScanned: AddonNotScanned.nullable(),
   usedIn: exports_external.array(exports_external.object({
     repoId: CiRepoId,
     fullName: RepoFullName,
@@ -22586,8 +22588,13 @@ var OrgAddon = exports_external.object({
     issueUrl: exports_external.string().nullable()
   }))
 });
+var OrgAddonsPlanNote = exports_external.object({
+  privateReposFull: exports_external.number().int().nonnegative().nullable(),
+  scansResetAt: Timestamp.nullable()
+});
 var OrgAddonsResponse = exports_external.object({
   addons: exports_external.array(OrgAddon),
+  planNote: OrgAddonsPlanNote,
   truncated: exports_external.boolean()
 });
 var ExceptionSubject = exports_external.object({
@@ -23965,7 +23972,7 @@ var OrgExceptionsPage = listPageSchema(CiException);
 var OrgMcpPinsPage = listPageSchema(McpPin);
 var OrgWebhookDeliveriesPage = listPageSchema(WebhookDelivery);
 // packages/contracts/src/org-lists-inventory.ts
-var OrgAddonsPage = listPageSchema(OrgAddon);
+var OrgAddonsPage = listPageSchema(OrgAddon).extend({ planNote: OrgAddonsPlanNote });
 var OrgReposPage = listPageSchema(CiRepo).extend({
   privateRepos: OrgCount,
   setupConfigured: exports_external.boolean(),
