@@ -23392,8 +23392,7 @@ var WebFlagValues = exports_external.object({
   "head-freshness": exports_external.boolean(),
   "readable-report-urls": exports_external.boolean(),
   "category-hubs": exports_external.boolean(),
-  "repo-summary": exports_external.boolean(),
-  "gift-page": exports_external.boolean()
+  "repo-summary": exports_external.boolean()
 });
 var MeWebFlags = WebFlagValues.partial();
 var MeFlags = exports_external.object({
