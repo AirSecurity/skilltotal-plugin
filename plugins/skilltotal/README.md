@@ -55,7 +55,7 @@ Then make a key at skilltotal.com/account/settings/api-keys (expiry: **Never**) 
 
 ## Development
 
-The hook's source is `packages/agent-hook`. `hooks/skilltotal-hook.mjs` is its bundle, so the plugin runs on Node with nothing installed; rebuild it with `bun run plugin:build` (a unit test fails while it's stale). Try it against a local stack with `claude --plugin-dir plugins/skilltotal` and `SKILLTOTAL_API_URL=http://127.0.0.1:4300`.
+The hook's source is `packages/agent-hook`. `hooks/skilltotal-hook.mjs` is its bundle, so the plugin runs on Node with nothing installed. It isn't minified, so you can read what it does. In the SkillTotal repository it isn't kept in git: build it with `bun run plugin:build`, then try it against a local stack with `claude --plugin-dir plugins/skilltotal` and `SKILLTOTAL_API_URL=http://127.0.0.1:4300`.
 
 ## License
 
