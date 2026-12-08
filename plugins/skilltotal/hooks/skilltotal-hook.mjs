@@ -20185,7 +20185,7 @@ var ErrorRef = exports_external.string().regex(/^ST-[A-Z2-7]{8}$/);
 var ClientErrorReport = exports_external.object({
   ref: ErrorRef,
   page: exports_external.string().max(500),
-  method: exports_external.enum(["GET", "POST", "PATCH", "DELETE"]),
+  method: exports_external.enum(["GET", "POST", "PUT", "PATCH", "DELETE"]),
   path: exports_external.string().max(500),
   status: exports_external.number().int().min(0).max(599),
   message: exports_external.string().max(500)
@@ -21246,6 +21246,42 @@ var ADMIN_CODES_SPEC = {
     { value: "oldest", label: "Oldest first" },
     { value: "uses", label: "Most used" },
     { value: "code", label: "By code" }
+  ],
+  pageSize: 50
+};
+var ADMIN_EMAIL_DOMAINS_SPEC = {
+  id: "admin.email-domains",
+  fields: [
+    {
+      key: "verdict",
+      kind: "enum",
+      label: "Verdict",
+      help: "What sign-up does with the domain",
+      values: [
+        { value: "blocked", label: "Blocked" },
+        { value: "relay", label: "Forwarder" },
+        { value: "free", label: "Free mail" },
+        { value: "ok", label: "OK" },
+        { value: "pending", label: "Pending" }
+      ]
+    },
+    {
+      key: "source",
+      kind: "enum",
+      label: "Source",
+      help: "Who decided it",
+      values: [
+        { value: "check-mail", label: "check-mail" },
+        { value: "list", label: "Our lists" },
+        { value: "admin", label: "An admin" }
+      ]
+    },
+    { key: "checked", kind: "date", label: "Checked", help: "When it was last decided: >7d" }
+  ],
+  sorts: [
+    { value: "newest", label: "Checked most recently" },
+    { value: "oldest", label: "Checked longest ago" },
+    { value: "domain", label: "By domain" }
   ],
   pageSize: 50
 };
@@ -23315,6 +23351,40 @@ var OPT_IN_COUNTRIES = new Set([
 ]);
 // packages/contracts/src/customer-lists.ts
 var MyScansPage = listPageSchema(MyScanRow);
+// packages/contracts/src/email-domains.ts
+function withoutTrailingDots(s) {
+  let end = s.length;
+  while (end > 0 && s[end - 1] === ".")
+    end--;
+  return s.slice(0, end);
+}
+var EmailDomainVerdict = exports_external.enum(["blocked", "relay", "free", "ok", "pending"]);
+var EmailDomainSource = exports_external.enum(["check-mail", "list", "admin"]);
+var EmailDomainName = exports_external.string().trim().toLowerCase().transform(withoutTrailingDots).pipe(exports_external.string().min(3).max(253).regex(/^(?:[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?\.)+[a-z0-9-]{2,63}$/));
+var AdminEmailDomainRow = exports_external.object({
+  domain: exports_external.string(),
+  verdict: EmailDomainVerdict,
+  source: EmailDomainSource,
+  risk: exports_external.number().int().nullable(),
+  reason: exports_external.string().nullable(),
+  decidedBy: exports_external.string().nullable(),
+  checkedAt: exports_external.iso.datetime(),
+  liveAccounts: exports_external.number().int(),
+  removedAccounts: exports_external.number().int()
+});
+var AdminEmailDomainsResponse = listPageSchema(AdminEmailDomainRow);
+var AdminEmailDomainsQuery = listQuerySchema(ADMIN_EMAIL_DOMAINS_SPEC);
+var EmailDomainUpdate = exports_external.object({
+  verdict: exports_external.enum(["ok", "blocked"]),
+  note: exports_external.string().trim().max(500).optional(),
+  restore: exports_external.boolean().optional()
+});
+var EmailDomainUpdateResponse = exports_external.object({
+  domain: AdminEmailDomainRow,
+  removed: exports_external.number().int(),
+  skipped: exports_external.number().int(),
+  restored: exports_external.number().int()
+});
 // packages/contracts/src/email-key.ts
 var GMAIL = new Set(["gmail.com", "googlemail.com"]);
 var PLUS_PROVIDERS = new Set([
