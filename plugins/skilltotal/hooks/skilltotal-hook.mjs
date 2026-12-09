@@ -20413,7 +20413,8 @@ var ScanView = exports_external.object({
   done: exports_external.object({ repoId: exports_external.string().optional(), contentHash: exports_external.string().optional() }).nullable()
 });
 var RetryItemRequest = exports_external.object({
-  path: exports_external.string().min(1)
+  path: exports_external.string().max(4096),
+  type: AddonType.optional()
 });
 var RetryItemResponse = exports_external.object({ item: ScanViewItem });
 var RetryItemErrorCode = exports_external.enum(["not_found", "not_retryable", "retry_limited"]);
