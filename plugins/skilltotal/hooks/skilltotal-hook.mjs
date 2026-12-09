@@ -19961,6 +19961,10 @@ var FindingFingerprint = exports_external.string().regex(/^[0-9a-f]{64}$/);
 
 // packages/contracts/src/scan-api.ts
 var AddonKind = exports_external.string();
+var ScanApiVerdict = exports_external.union([
+  Verdict,
+  exports_external.literal("potential_impact").transform(() => "potential_risk")
+]);
 var GithubAddon = exports_external.object({
   kind: AddonKind,
   path: exports_external.string(),
@@ -20034,7 +20038,7 @@ var ScanReference = exports_external.object({
   ref: exports_external.string(),
   pinned: exports_external.boolean(),
   status: exports_external.string(),
-  verdict: Verdict.optional(),
+  verdict: ScanApiVerdict.optional(),
   reason: exports_external.string().optional()
 });
 var ScanReferences = exports_external.object({
@@ -20049,7 +20053,7 @@ var ContentSignatures = exports_external.object({
 }).loose();
 var ScanResultResponse = exports_external.object({
   status: ScanStatus,
-  verdict: Verdict.nullable().optional(),
+  verdict: ScanApiVerdict.nullable().optional(),
   findings: exports_external.array(ScanFinding).default([]),
   footprint: Footprint.nullable().optional(),
   references: ScanReferences.optional(),
@@ -20091,7 +20095,7 @@ var ToolCardSource = exports_external.object({
   roles: exports_external.array(exports_external.string()),
   status: exports_external.string(),
   reason: exports_external.string().nullable(),
-  verdict: Verdict.nullable(),
+  verdict: ScanApiVerdict.nullable(),
   reused: exports_external.boolean(),
   routes: exports_external.array(exports_external.number().int()),
   reviewed_files: exports_external.array(exports_external.string()),
@@ -20142,7 +20146,7 @@ var ToolUnreviewedItem = exports_external.object({
 var ToolChild = exports_external.object({
   kind: exports_external.string(),
   target: exports_external.string(),
-  verdict: Verdict.nullable(),
+  verdict: ScanApiVerdict.nullable(),
   routes: exports_external.array(exports_external.number().int())
 });
 var ToolDriftSource = exports_external.object({
@@ -20158,7 +20162,7 @@ var ToolCard = exports_external.object({
   package: exports_external.string().nullable(),
   tool_version: exports_external.string().nullable(),
   new_tool_version: exports_external.boolean(),
-  verdict: Verdict,
+  verdict: ScanApiVerdict,
   drift: ToolDrift.nullable(),
   routes: exports_external.array(ToolCardRoute),
   sources: exports_external.array(ToolCardSource),
