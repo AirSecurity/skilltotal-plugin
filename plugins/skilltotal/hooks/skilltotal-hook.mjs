@@ -187,7 +187,7 @@ class NotApproved extends Error {
 }
 function apiOptions(env) {
   const baseUrl = (env.SKILLTOTAL_API_URL || DEFAULT_API_URL).replace(/\/$/, "");
-  const apiKey = (env.CLAUDE_PLUGIN_OPTION_API_KEY || env.SKILLTOTAL_API_KEY || "").trim();
+  const apiKey = (env.CLAUDE_PLUGIN_OPTION_API_KEY || "").trim();
   return {
     baseUrl,
     siteUrl: (env.SKILLTOTAL_SITE_URL || siteOf(baseUrl)).replace(/\/$/, ""),
@@ -1597,7 +1597,7 @@ var site = (deps) => deps.siteUrl ?? "https://skilltotal.com";
 var firstSentence = (detail) => inlineName(detail.split(/(?<=\.)\s/)[0] ?? detail, 120);
 function keyNeeded(deps, detail) {
   const why = !deps.keyed ? "SkillTotal needs an API key to check skills" : detail ? `SkillTotal didn't accept your API key ("${firstSentence(detail)}")` : "SkillTotal didn't accept your API key (revoked or mistyped)";
-  return `${why}. Make one at ${apiKeysPage(site(deps))}, then run /plugin configure skilltotal (or set SKILLTOTAL_API_KEY).`;
+  return `${why}. Make one at ${apiKeysPage(site(deps))}, then run /plugin configure skilltotal.`;
 }
 function cantCheck(e, deps) {
   if (e instanceof NotApproved) {

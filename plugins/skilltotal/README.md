@@ -47,7 +47,6 @@ Then make a key at skilltotal.com/account/settings/api-keys (expiry: **Never**) 
 | Setting | Default | |
 |---|---|---|
 | `api_key` option (`/plugin configure skilltotal`) | none | Your API key. It's kept in the system keychain and reaches the hook as `CLAUDE_PLUGIN_OPTION_API_KEY` |
-| `SKILLTOTAL_API_KEY` | none | The same key from the environment, used when the option isn't set |
 | `SKILLTOTAL_SITE_URL` | the API's host without `api.` | Where the "make a key" link points |
 | `SKILLTOTAL_API_URL` | `https://api.skilltotal.com` | Points the hook at a local stack: `http://127.0.0.1:4300`. The MCP server always uses `https://api.skilltotal.com/mcp`, since Claude's plugin directory takes only a fixed `https://` address there |
 | `SKILLTOTAL_TIMEOUT_MS` | `4000` | Per lookup |
