@@ -2,7 +2,7 @@
   "mcpServers": {
     "skilltotal": {
       "type": "http",
-      "url": "${SKILLTOTAL_API_URL:-https://api.skilltotal.com}/mcp",
+      "url": "https://api.skilltotal.com/mcp",
       "headers": {
         "X-SkillTotal-Client": "claude-plugin"
       }
