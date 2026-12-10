@@ -23217,6 +23217,7 @@ var AdminUserScan = exports_external.object({
   id: exports_external.string(),
   source: SourceKind,
   target: exports_external.string(),
+  url: exports_external.string().nullable(),
   visibility: exports_external.enum(["public", "private"]),
   status: exports_external.enum(["queued", "running", "done", "failed"]),
   fromApi: exports_external.boolean(),
