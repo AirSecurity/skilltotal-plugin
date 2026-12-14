@@ -1104,8 +1104,11 @@ function hasShortNameTilde(s) {
   }
   return false;
 }
+var DRIVE_LETTER = /^[A-Za-z]:/;
 function isSafeUploadPath(p, limits) {
-  if (!p || p.length > limits.maxPathLength || p.startsWith("/") || p.includes(":"))
+  if (!p || p.length > limits.maxPathLength || p.startsWith("/") || DRIVE_LETTER.test(p))
+    return false;
+  if (p.includes(":$"))
     return false;
   if (CONTROL_CHARACTER.test(p) && !isFinderIconPath(p))
     return false;
