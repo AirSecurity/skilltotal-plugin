@@ -290,6 +290,8 @@ var common_default = {
       plugin: "plugin manifest and marketplace entry"
     },
     label: "Checked",
+    notPublic: "Its package wasn't looked up: SkillTotal only sends a private scan's package names it already knows are public.",
+    notPublicSome: "Some packages weren't looked up: SkillTotal only sends a private scan's package names it already knows are public.",
     repoLine: "No add-on was scanned. SkillTotal's own checks read {addons} ({groups}) and found no risk. They don't see what an add-on does when it runs, so it isn't Safe.",
     repoLineUnfinished: "No add-on was scanned. SkillTotal's own checks read {addons} ({groups}) and found no risk, but some package lookups didn't finish. They don't see what an add-on does when it runs, so it isn't Safe.",
     reportLine: "Checked: SkillTotal's own checks of its {groups} found no risk. They don't see what it does when it runs, so it isn't Safe.",
