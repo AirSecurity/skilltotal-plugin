@@ -1,13 +1,271 @@
 // packages/contracts/src/scannable.ts
 var LAUNCH_SCAN_TYPES = ["skill", "mcp", "plugin"];
+var SECRET_KINDS = [
+  "openai_key",
+  "github_token",
+  "slack_token",
+  "aws_key",
+  "google_key",
+  "bearer",
+  "private_key",
+  "jwt",
+  "password_assignment",
+  "token_assignment"
+];
+function isSecretKind(value) {
+  return SECRET_KINDS.includes(value);
+}
 
 // packages/contracts/src/problem-codes.ts
 var WAITLIST_PROBLEM_CODE = "waitlist";
+
+// packages/contracts/src/install-clients.ts
+var SITE_ORIGIN = "https://skilltotal.com";
+var MCP_URL = "https://api.skilltotal.com/mcp";
+var INSTALL_MD_URL = `${SITE_ORIGIN}/install.md`;
+var CLI_PACKAGE = "@air-security/skilltotal";
+var PLUGIN_REPO = "AirSecurity/skilltotal-plugin";
+var CLAUDE_PLUGIN_COMMANDS = {
+  addMarketplace: `claude plugin marketplace add ${PLUGIN_REPO}`,
+  install: "claude plugin install skilltotal@skilltotal"
+};
+var VERIFY_ADDON_URL = "https://github.com/anthropics/skills/tree/main/skills/pdf";
+var VERIFY_REPO = "anthropics/skills";
+var PAIR_CODE_PATTERN = /^[A-HJ-NP-Z2-9]{4}-?[A-HJ-NP-Z2-9]{4}$/;
+function isPairCode(v) {
+  return PAIR_CODE_PATTERN.test(v);
+}
+var PAIR_HEADER = "x-skilltotal-pair";
+var PAIR_TTL_MS = 15 * 60000;
+function normalizePairCode(v) {
+  if (typeof v !== "string")
+    return null;
+  const code = v.trim().toUpperCase();
+  return isPairCode(code) ? code.replace("-", "") : null;
+}
+var REPO_SLUG = /^[A-Za-z0-9](?:[A-Za-z0-9-]{0,38})\/[A-Za-z0-9._-]{1,100}$/;
+function isRepoSlug(v) {
+  return typeof v === "string" && REPO_SLUG.test(v) && !v.endsWith("/.") && !v.endsWith("/..");
+}
+function repoOf(o) {
+  if (o?.repo === undefined)
+    return;
+  if (!isRepoSlug(o.repo))
+    throw new RangeError("Not a GitHub repository");
+  return o.repo;
+}
+function pairOf(o) {
+  if (o?.pair === undefined)
+    return;
+  const code = o.pair.trim().toUpperCase();
+  if (!isPairCode(code))
+    throw new RangeError("Not a pairing code");
+  return code;
+}
+var DEVICE_HEADER = "x-skilltotal-device";
+var DEVICE_ID_PATTERN = /^dev_[0-9A-Za-z]{22}$/;
+function isDeviceId(v) {
+  return typeof v === "string" && DEVICE_ID_PATTERN.test(v);
+}
+var AGENT_ADDONS_SYNC_MAX = 500;
+var DEVICE_LINK_TTL_MS = 10 * 60000;
+var SAFE_URL = /^https?:\/\/[A-Za-z0-9.:-]+(\/[A-Za-z0-9._~/-]*)?$/;
+function mcpUrlFor(o) {
+  const base = o?.mcpUrl ?? MCP_URL;
+  if (!SAFE_URL.test(base))
+    throw new RangeError("Not an MCP server address");
+  const pair = pairOf(o);
+  return pair ? `${base}?pair=${pair}` : base;
+}
+function shellUrl(o) {
+  const url = mcpUrlFor(o);
+  return url.includes("?") ? `'${url}'` : url;
+}
+var pairFlag = (o) => {
+  const pair = pairOf(o);
+  return pair ? ` --pair ${pair}` : "";
+};
+var initCommand = (id) => (o) => `npx ${CLI_PACKAGE} init --client ${id}${pairFlag(o)}`;
+var json = (v) => JSON.stringify(v, null, 2);
+var mcpServers = (server) => json({ mcpServers: { skilltotal: server } });
+var base64 = (s) => btoa(s);
+var AGENT_VERIFY = `Use SkillTotal to check ${VERIFY_ADDON_URL} and tell me the verdict.`;
+var agentVerify = (o) => {
+  const repo = repoOf(o);
+  return repo ? `Use SkillTotal to check https://github.com/${repo} and tell me the verdict.` : AGENT_VERIFY;
+};
+function agentPrompt(name) {
+  return (o) => {
+    const pair = pairOf(o);
+    const steps = `Set up SkillTotal for ${name} on this machine: read ${INSTALL_MD_URL}, follow the ${name} steps, then run its Verify call and tell me the result`;
+    return pair ? `${steps}, and use pairing code ${pair}.` : `${steps}.`;
+  };
+}
+var INSTALL_CLIENTS = [
+  {
+    id: "claude-code",
+    name: "Claude Code",
+    kind: "agent",
+    installs: "plugin",
+    init: initCommand("claude-code"),
+    command: () => `${CLAUDE_PLUGIN_COMMANDS.addMarketplace} && ${CLAUDE_PLUGIN_COMMANDS.install}`,
+    mcpCommand: (o) => `claude mcp add --transport http skilltotal ${shellUrl(o)}`,
+    config: (o) => ({
+      path: ".mcp.json",
+      format: "json",
+      text: mcpServers({ type: "http", url: mcpUrlFor(o) })
+    }),
+    verify: AGENT_VERIFY,
+    tryCommand: (o) => {
+      const pair = pairOf(o);
+      const ask = agentVerify(o);
+      return pair ? `SKILLTOTAL_PAIR=${pair} claude "${ask}"` : `claude "${ask}"`;
+    },
+    agentPrompt: agentPrompt("Claude Code")
+  },
+  {
+    id: "cursor",
+    name: "Cursor",
+    kind: "agent",
+    installs: "mcp",
+    init: initCommand("cursor"),
+    config: (o) => ({ path: ".cursor/mcp.json", format: "json", text: mcpServers({ url: mcpUrlFor(o) }) }),
+    deeplink: (o) => {
+      const query = `name=skilltotal&config=${encodeURIComponent(base64(JSON.stringify({ url: mcpUrlFor(o) })))}`;
+      return {
+        label: "cursor",
+        href: `cursor://anysphere.cursor-deeplink/mcp/install?${query}`,
+        web: `https://cursor.com/install-mcp?${query}`
+      };
+    },
+    verify: AGENT_VERIFY,
+    agentPrompt: agentPrompt("Cursor")
+  },
+  {
+    id: "vscode",
+    name: "VS Code",
+    kind: "agent",
+    installs: "mcp",
+    init: initCommand("vscode"),
+    command: (o) => `code --add-mcp '${JSON.stringify({ name: "skilltotal", type: "http", url: mcpUrlFor(o) })}'`,
+    config: (o) => ({
+      path: ".vscode/mcp.json",
+      format: "json",
+      text: json({ servers: { skilltotal: { type: "http", url: mcpUrlFor(o) } } })
+    }),
+    deeplink: (o) => {
+      const href = `vscode:mcp/install?${encodeURIComponent(JSON.stringify({ name: "skilltotal", type: "http", url: mcpUrlFor(o) }))}`;
+      return { label: "vscode", href, web: `https://vscode.dev/redirect?url=${encodeURIComponent(href)}` };
+    },
+    verify: AGENT_VERIFY,
+    agentPrompt: agentPrompt("VS Code")
+  },
+  {
+    id: "claude-ai",
+    name: "Claude apps",
+    kind: "agent",
+    installs: "app",
+    config: (o) => ({ path: null, format: "url", text: mcpUrlFor(o) }),
+    deeplink: (o) => {
+      const href = `https://claude.ai/customize/connectors?modal=add-custom-connector&connectorName=SkillTotal&connectorUrl=${encodeURIComponent(mcpUrlFor(o))}`;
+      return { label: "claude-ai", href, web: href };
+    },
+    verify: AGENT_VERIFY,
+    agentPrompt: agentPrompt("Claude apps")
+  },
+  {
+    id: "codex",
+    name: "Codex",
+    kind: "agent",
+    installs: "mcp",
+    init: initCommand("codex"),
+    command: (o) => `codex mcp add skilltotal --url ${shellUrl(o)}`,
+    config: (o) => ({
+      path: "~/.codex/config.toml",
+      format: "toml",
+      text: `[mcp_servers.skilltotal]
+url = "${mcpUrlFor(o)}"`
+    }),
+    verify: AGENT_VERIFY,
+    agentPrompt: agentPrompt("Codex")
+  },
+  {
+    id: "gemini-cli",
+    name: "Gemini CLI",
+    kind: "agent",
+    installs: "mcp",
+    init: initCommand("gemini-cli"),
+    command: (o) => `gemini mcp add --transport http skilltotal ${shellUrl(o)}`,
+    config: (o) => ({
+      path: "~/.gemini/settings.json",
+      format: "json",
+      text: mcpServers({ httpUrl: mcpUrlFor(o) })
+    }),
+    verify: AGENT_VERIFY,
+    agentPrompt: agentPrompt("Gemini CLI")
+  },
+  {
+    id: "windsurf",
+    name: "Windsurf",
+    kind: "agent",
+    installs: "mcp",
+    init: initCommand("windsurf"),
+    config: (o) => ({
+      path: "~/.codeium/windsurf/mcp_config.json",
+      format: "json",
+      text: mcpServers({ serverUrl: mcpUrlFor(o) })
+    }),
+    verify: AGENT_VERIFY,
+    agentPrompt: agentPrompt("Windsurf")
+  },
+  {
+    id: "other",
+    name: "Any other client",
+    kind: "agent",
+    installs: "mcp",
+    command: (o) => `npx -y ${CLI_PACKAGE} mcp${pairFlag(o)}`,
+    config: (o) => {
+      const pair = pairOf(o);
+      const args = ["-y", CLI_PACKAGE, "mcp", ...pair ? ["--pair", pair] : []];
+      return { path: null, format: "json", text: mcpServers({ command: "npx", args }) };
+    },
+    verify: AGENT_VERIFY,
+    agentPrompt: agentPrompt("your MCP client")
+  },
+  {
+    id: "terminal",
+    name: "Terminal",
+    kind: "cli",
+    installs: "cli",
+    command: (o) => `npx ${CLI_PACKAGE} check ${repoOf(o) ?? "<owner>/<repo>"}${pairFlag(o)}`,
+    verify: `npx ${CLI_PACKAGE} check ${VERIFY_REPO}`,
+    tryCommand: (o) => `npx ${CLI_PACKAGE} check ${repoOf(o) ?? VERIFY_REPO}${pairFlag(o)}`,
+    agentPrompt: (o) => {
+      const pair = pairOf(o);
+      const ask = `Before you install an add-on from a repository, run \`npx ${CLI_PACKAGE} check <owner>/<repo>\` and don't install it if the command exits non-zero. Try it now on ${repoOf(o) ?? VERIFY_REPO}`;
+      return pair ? `${ask} with \`--pair ${pair}\`, and tell me the result.` : `${ask} and tell me the result.`;
+    }
+  },
+  {
+    id: "github",
+    name: "GitHub",
+    kind: "ci",
+    installs: "ci",
+    verify: "Open a pull request that adds or changes a skill: SkillTotal adds a check and one comment.",
+    agentPrompt: () => `Set up SkillTotal checks on this repository's pull requests: read ${INSTALL_MD_URL}, follow the GitHub steps, and tell me what I need to approve.`
+  }
+];
+var INSTALL_CLIENT_IDS = new Set(INSTALL_CLIENTS.map((c) => c.id));
 
 // packages/contracts/src/analytics.ts
 var CLIENT_HEADER = "x-skilltotal-client";
 var PLUGIN_CLIENT = "claude-plugin";
 var PLUGIN_USER_AGENT = "skilltotal-claude-plugin";
+var CLI_CLIENT = "cli";
+var CLIENT_HEADER_VALUES = {
+  [PLUGIN_CLIENT]: "claude-plugin",
+  [CLI_CLIENT]: "cli"
+};
 // packages/messages/src/en/common.json
 var common_default = {
   botCheck: {
@@ -287,6 +545,32 @@ function trimChars(s, chars) {
     end--;
   return start === 0 && end === s.length ? s : s.slice(start, end);
 }
+// plugins/skilltotal/.claude-plugin/plugin.json
+var plugin_default = {
+  name: "skilltotal",
+  version: "0.1.0",
+  description: "SkillTotal by AIR checks every skill before it runs and every install (skills, MCP servers, plugins) before it starts, and shows you the verdict. It sends a content hash, a name, a link or an MCP server's redacted connection, never files or keys.",
+  author: {
+    name: "AIR Security",
+    url: "https://air.security"
+  },
+  homepage: "https://skilltotal.com",
+  license: "MIT",
+  privacyPolicyUrl: "https://skilltotal.com/privacy",
+  keywords: [
+    "security",
+    "skills",
+    "supply-chain"
+  ],
+  userConfig: {
+    api_key: {
+      type: "string",
+      title: "SkillTotal API key",
+      description: "Optional. Without a key, skills are still checked before they run and install. A key adds the session-start check, your plan's limits and the MCP server's scan tools. Make one at skilltotal.com/account/settings/api-keys (free; choose Never under expiry).",
+      sensitive: true
+    }
+  }
+};
 
 // packages/agent-hook/src/reply.ts
 var isObject = (v) => typeof v === "object" && v !== null && !Array.isArray(v);
@@ -310,15 +594,23 @@ function isRepo(v) {
 function isResult(v) {
   return isObject(v) && STATUSES.includes(v.status) && DECISIONS.includes(v.decision) && optional(v.addon, isAddon) && optional(v.addons, isAddonList(25)) && optional(v.repo, isRepo) && optional(v.matches, isAddonList(10)) && optional(v.scanUrl, isString);
 }
+function isDevice(v) {
+  return isObject(v) && typeof v.linked === "boolean" && optional(v.signIn, (s) => isObject(s) && isString(s.line) && isString(s.url) && isString(s.expiresAt));
+}
 function parseLookupBatch(body) {
   if (!isObject(body) || !Array.isArray(body.results) || !body.results.every(isResult))
     throw new Error("SkillTotal's answer isn't a lookup batch");
   if (!DECISIONS.includes(body.decision))
     throw new Error("SkillTotal's answer has no decision");
+  if (body.device !== undefined && !isDevice(body.device)) {
+    const { device: _dropped, ...rest } = body;
+    return rest;
+  }
   return body;
 }
 
 // packages/agent-hook/src/api.ts
+var HOOK_USER_AGENT = `${PLUGIN_USER_AGENT}/${plugin_default.version}`;
 var DEFAULT_API_URL = "https://api.skilltotal.com";
 var ANONYMOUS_BATCH_MAX = 10;
 
@@ -340,10 +632,12 @@ class NotApproved extends Error {
 function apiOptions(env) {
   const baseUrl = (env.SKILLTOTAL_API_URL || DEFAULT_API_URL).replace(/\/$/, "");
   const apiKey = (env.CLAUDE_PLUGIN_OPTION_API_KEY || "").trim();
+  const pair = normalizePairCode(env.SKILLTOTAL_PAIR);
   return {
     baseUrl,
     siteUrl: (env.SKILLTOTAL_SITE_URL || siteOf(baseUrl)).replace(/\/$/, ""),
     ...apiKey ? { apiKey } : {},
+    ...pair ? { pair } : {},
     timeoutMs: Number(env.SKILLTOTAL_TIMEOUT_MS) || 4000
   };
 }
@@ -364,6 +658,10 @@ async function problemOf(res) {
     return {};
   }
 }
+function deviceHeader(o) {
+  const id = o.deviceId?.() ?? null;
+  return id ? { [DEVICE_HEADER]: id } : {};
+}
 function lookupClient(o) {
   const f = o.fetch ?? fetch;
   return async (items) => {
@@ -371,8 +669,10 @@ function lookupClient(o) {
       method: "POST",
       headers: {
         "content-type": "application/json",
-        "user-agent": PLUGIN_USER_AGENT,
+        "user-agent": HOOK_USER_AGENT,
         [CLIENT_HEADER]: PLUGIN_CLIENT,
+        ...o.pair ? { [PAIR_HEADER]: o.pair } : {},
+        ...deviceHeader(o),
         ...o.apiKey ? { authorization: `Bearer ${o.apiKey}` } : {}
       },
       body: JSON.stringify({ items }),
@@ -391,16 +691,84 @@ function lookupClient(o) {
     return parseLookupBatch(await res.json());
   };
 }
+function syncClient(o) {
+  const f = o.fetch ?? fetch;
+  return async (body) => {
+    const device = deviceHeader(o);
+    if (!device[DEVICE_HEADER])
+      return;
+    const res = await f(`${o.baseUrl}/v1/agent/addons`, {
+      method: "POST",
+      headers: {
+        "content-type": "application/json",
+        "user-agent": HOOK_USER_AGENT,
+        [CLIENT_HEADER]: PLUGIN_CLIENT,
+        ...device
+      },
+      body: JSON.stringify(body),
+      signal: AbortSignal.timeout(o.timeoutMs)
+    });
+    if (!res.ok)
+      throw new Error(`HTTP ${res.status}`);
+  };
+}
+
+// packages/agent-hook/src/device.ts
+import { randomInt } from "node:crypto";
+import { mkdirSync, readFileSync, writeFileSync } from "node:fs";
+import { homedir, platform } from "node:os";
+import { dirname, join } from "node:path";
+var ALPHABET = "0123456789ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz";
+var deviceFile = (home = homedir()) => join(home, ".skilltotal", "device.json");
+function newDeviceId() {
+  let id = "dev_";
+  for (let i = 0;i < 22; i++)
+    id += ALPHABET[randomInt(ALPHABET.length)];
+  return id;
+}
+function readDeviceId(home = homedir()) {
+  try {
+    const v = JSON.parse(readFileSync(deviceFile(home), "utf8")).id;
+    return isDeviceId(v) ? v : null;
+  } catch {
+    return null;
+  }
+}
+var inCi = (env) => Boolean(env.CI && env.CI !== "false" && env.CI !== "0");
+function deviceId(home = homedir(), env = process.env) {
+  if (inCi(env))
+    return null;
+  const known = readDeviceId(home);
+  if (known)
+    return known;
+  const id = newDeviceId();
+  try {
+    const file = deviceFile(home);
+    mkdirSync(dirname(file), { recursive: true, mode: 448 });
+    writeFileSync(file, `${JSON.stringify({ id })}
+`, { mode: 384 });
+    return id;
+  } catch {
+    return null;
+  }
+}
+var SYSTEMS = { darwin: "macOS", linux: "Linux", win32: "Windows" };
+function deviceLabel(id, system = platform()) {
+  return `${SYSTEMS[system] ?? "Device"} · ${id.slice(-4)}`;
+}
+
+// packages/agent-hook/src/hook.ts
+import { homedir as homedir6 } from "node:os";
 
 // packages/agent-hook/src/airctl.ts
-import { readFileSync as readFileSync2 } from "node:fs";
-import { homedir as homedir2 } from "node:os";
-import { join as join2 } from "node:path";
+import { readFileSync as readFileSync3 } from "node:fs";
+import { homedir as homedir3 } from "node:os";
+import { join as join3 } from "node:path";
 
 // packages/agent-hook/src/skills.ts
-import { closeSync, openSync, readdirSync, readFileSync, readSync, statSync } from "node:fs";
-import { homedir } from "node:os";
-import { dirname, join, relative, sep } from "node:path";
+import { closeSync, openSync, readdirSync, readFileSync as readFileSync2, readSync, statSync } from "node:fs";
+import { homedir as homedir2 } from "node:os";
+import { dirname as dirname2, join as join2, relative, sep } from "node:path";
 
 // packages/ingest/src/secrets.ts
 var PREFIXED = [
@@ -436,9 +804,59 @@ var PREFIXED_RES = PREFIXED.map((p) => {
   return { kind: p.kind, test };
 });
 var STARTS_WITH_PREFIX = new RegExp(`^(?:${PREFIXED.map((p) => p.prefix.replace("Bearer\\s+", "Bearer\\s")).join("|")})`);
+var startsWithSecretPrefix = (value) => STARTS_WITH_PREFIX.test(value);
+var PEM_BEGIN = /-----BEGIN [A-Z0-9 ]*PRIVATE KEY/;
+var PEM_END = /-----END [A-Z0-9 ]*PRIVATE KEY/;
+var JWT = /(?<![A-Za-z0-9_-])eyJ[A-Za-z0-9_-]{8,}\.[A-Za-z0-9_-]{8,}/;
 var MIN_ASSIGNED_SECRET_LENGTH = 8;
 var MIN = MIN_ASSIGNED_SECRET_LENGTH;
 var ASSIGNMENT = new RegExp(`(password|passwd|token)["']?(\\s*[:=]\\s*)(?:"([^"\\n]{${MIN},})"|'([^'\\n]{${MIN},})'|([^\\s"'\`,;|&)}\\]]{${MIN},}))`, "gi");
+var PLACEHOLDER = /^(?:\$\{|\{\{|<|\*+$|x+$|\.+$|undefined$|placeholder|redacted)/i;
+var ENV_REF = /^\$[A-Z_][A-Z0-9_]*$/;
+var CODE = /[([]|^[A-Za-z_$][\w$]*(?:\.[\w$]+)+$|^[A-Za-z_][A-Za-z_]*$/;
+var TIGHT_CODE = /[([]|^[A-Za-z_$][\w$]*(?:\.[\w$]+)+$|^[A-Z_]+$/;
+var SHELL = /^(?:\$\(|`|\$[A-Z_][A-Z0-9_]*(?:[/:]|$))/;
+function assignments(line) {
+  const kinds = [];
+  for (const m of line.matchAll(ASSIGNMENT)) {
+    const quoted = m[3] ?? m[4];
+    const value = quoted ?? m[5];
+    if (PLACEHOLDER.test(value) || ENV_REF.test(value))
+      continue;
+    if (quoted !== undefined) {
+      if (SHELL.test(value))
+        continue;
+    } else if ((m[2] === "=" ? TIGHT_CODE : CODE).test(value)) {
+      continue;
+    }
+    kinds.push(m[1]?.toLowerCase() === "token" ? "token_assignment" : "password_assignment");
+  }
+  return kinds;
+}
+function findSecrets(text) {
+  const found = [];
+  let sawPemBegin = false;
+  const lines = text.split(/\r\n|\r|\n/);
+  for (let i = 0;i < lines.length; i++) {
+    const line = lines[i];
+    const kinds = new Set;
+    for (const p of PREFIXED_RES)
+      if (p.test(line))
+        kinds.add(p.kind);
+    if (PEM_BEGIN.test(line)) {
+      kinds.add("private_key");
+      sawPemBegin = true;
+    } else if (!sawPemBegin && PEM_END.test(line))
+      kinds.add("private_key");
+    if (JWT.test(line))
+      kinds.add("jwt");
+    for (const k of assignments(line))
+      kinds.add(k);
+    for (const kind of kinds)
+      found.push({ line: i + 1, kind });
+  }
+  return found;
+}
 
 // node_modules/smol-toml/dist/error.js
 /*!
@@ -821,7 +1239,88 @@ var decoder = new TextDecoder("utf-8", { fatal: false });
 
 // packages/ingest/src/mcp.ts
 var REMOTE_TYPES = new Set(["http", "sse", "streamable-http", "streamablehttp", "streamable_http"]);
+var REDACTED = "<redacted>";
+var SECRET_FLAG = /token|secret|passw|api[-_]?key|apikey|credential|private[-_]?key|^-+auth/i;
+var LAUNCHERS = {
+  npx: {
+    packageFlags: ["-p", "--package"],
+    valueFlags: ["--registry", "--cache", "--userconfig", "-c", "--call"]
+  },
+  pnpx: { packageFlags: [], valueFlags: [] },
+  bunx: { packageFlags: ["-p", "--package"], valueFlags: [] },
+  uvx: {
+    packageFlags: ["--from"],
+    valueFlags: [
+      "--with",
+      "--python",
+      "-p",
+      "--index",
+      "--index-url",
+      "--extra-index-url",
+      "--default-index"
+    ]
+  }
+};
 var GRADED_LAUNCHERS = new Set(["npx", "uvx"]);
+var str = (v) => typeof v === "string" && v.trim() ? v.trim() : undefined;
+function sanitizeUrl(raw) {
+  try {
+    const u = new URL(raw);
+    return `${u.protocol}//${u.host}${u.pathname === "/" && !raw.endsWith("/") ? "" : u.pathname}`;
+  } catch {
+    return raw.split(/[?#]/)[0]?.replace(/\/\/[^/@]*@/, "//") ?? raw;
+  }
+}
+function redactArgs(args) {
+  const out = [];
+  for (let i = 0;i < args.length; i++) {
+    const a = args[i];
+    const eq = a.indexOf("=");
+    if (a.startsWith("-") && eq > 0 && SECRET_FLAG.test(a.slice(0, eq)))
+      out.push(`${a.slice(0, eq)}=${REDACTED}`);
+    else if (startsWithSecretPrefix(a) || findSecrets(a).length > 0)
+      out.push(REDACTED);
+    else if (i > 0 && isSecretFlag(args[i - 1]) && !a.startsWith("-"))
+      out.push(REDACTED);
+    else
+      out.push(a);
+  }
+  return out;
+}
+var isSecretFlag = (a) => a.startsWith("-") && !a.includes("=") && SECRET_FLAG.test(a);
+function basename(cmd) {
+  return (cmd.split(/[\\/]/).pop() ?? cmd).replace(/\.(cmd|exe)$/i, "").toLowerCase();
+}
+function findPackage(launcher, args) {
+  let explicit = null;
+  for (let i = 0;i < args.length; i++) {
+    const a = args[i];
+    const [flag, inline] = a.startsWith("--") && a.includes("=") ? [a.slice(0, a.indexOf("=")), a.slice(a.indexOf("=") + 1)] : [a, null];
+    if (launcher.packageFlags.includes(flag)) {
+      explicit = inline ?? args[++i] ?? null;
+      continue;
+    }
+    if (launcher.valueFlags.includes(flag)) {
+      if (inline === null)
+        i++;
+      continue;
+    }
+    if (a.startsWith("-"))
+      continue;
+    return { pkg: explicit ?? a, end: i + 1 };
+  }
+  return explicit ? { pkg: explicit, end: args.length } : null;
+}
+function describeMcpServer(config) {
+  if (!config || typeof config !== "object" || Array.isArray(config))
+    return null;
+  const connection = connectionOf(config);
+  if (!connection)
+    return null;
+  const credentials = credentialsIn(config);
+  const withCredentials = credentials.length ? { ...connection, credentials } : connection;
+  return privateRegistryIn(config) ? { ...withCredentials, privateRegistry: true } : withCredentials;
+}
 var REGISTRY_ENV = new Set([
   "npm_config_registry",
   "uv_index_url",
@@ -833,6 +1332,97 @@ var REGISTRY_ENV = new Set([
   "bun_config_registry",
   "yarn_npm_registry_server"
 ]);
+var SCOPED_NPM_REGISTRY_ENV = /^npm_config_@[^:]+:registry$/;
+var isRegistryEnv = (name) => {
+  const n = name.toLowerCase();
+  return REGISTRY_ENV.has(n) || SCOPED_NPM_REGISTRY_ENV.test(n);
+};
+var PUBLIC_REGISTRY = /^https?:\/\/(registry\.(npmjs\.org|yarnpkg\.com)|pypi\.(org|python\.org)\/simple)\/?$/i;
+function privateRegistryIn(c) {
+  for (const key of ["env", "environment"]) {
+    for (const [name, value] of stringsOf(c[key])) {
+      if (isRegistryEnv(name) && !PUBLIC_REGISTRY.test(value.trim()))
+        return true;
+    }
+  }
+  return false;
+}
+function connectionOf(c) {
+  const type = str(c.type ?? c.transport)?.toLowerCase();
+  const rawUrl = str(c.url ?? c.serverUrl ?? c.httpUrl);
+  if (rawUrl || type && REMOTE_TYPES.has(type)) {
+    const url = rawUrl ? sanitizeUrl(rawUrl) : "";
+    const transport = type === "sse" ? "sse" : "http";
+    return { shape: "remote", transport, connects: `${transport} ${url}`.trim(), url };
+  }
+  const line = Array.isArray(c.command) ? c.command.filter((a) => typeof a === "string") : null;
+  let command = line ? str(line[0]) : str(c.command);
+  if (!command)
+    return null;
+  let rawArgs = line ? line.slice(1) : Array.isArray(c.args) ? c.args.filter((a) => typeof a === "string") : [];
+  if (rawArgs.length === 0 && /\s/.test(command)) {
+    const [head, ...rest] = command.split(/\s+/);
+    command = head;
+    rawArgs = rest;
+  }
+  const args = redactArgs(rawArgs);
+  const name = basename(command);
+  const launcher = LAUNCHERS[name];
+  const found = launcher ? findPackage(launcher, args) : null;
+  if (found && found.pkg !== REDACTED) {
+    return {
+      shape: GRADED_LAUNCHERS.has(name) ? "package" : "command",
+      transport: "stdio",
+      connects: [command, ...args.slice(0, found.end)].join(" "),
+      command,
+      args,
+      package: found.pkg
+    };
+  }
+  return { shape: "command", transport: "stdio", connects: [command, ...args].join(" "), command, args };
+}
+var REDACTED_KIND = /^<redacted:([a-z_]+)>$/;
+var stringsOf = (v) => v && typeof v === "object" && !Array.isArray(v) ? Object.entries(v).filter((e) => typeof e[1] === "string") : [];
+function kindIn(text, value = text) {
+  const left = REDACTED_KIND.exec(value)?.[1];
+  if (isSecretKind(left))
+    return left;
+  return findSecrets(text)[0]?.kind ?? null;
+}
+function rawArgsOf(c) {
+  if (Array.isArray(c.command))
+    return c.command.slice(1).filter((a) => typeof a === "string");
+  const args = Array.isArray(c.args) ? c.args.filter((a) => typeof a === "string") : [];
+  const command = str(c.command);
+  return args.length === 0 && command && /\s/.test(command) ? command.split(/\s+/).slice(1) : args;
+}
+function credentialsIn(c) {
+  const out = [];
+  for (const key of ["env", "environment"])
+    for (const [name, value] of stringsOf(c[key])) {
+      const kind = kindIn(`${name}=${value}`, value);
+      if (kind)
+        out.push({ kind, in: "env", name });
+    }
+  for (const [name, value] of stringsOf(c.headers)) {
+    const kind = kindIn(`${name}: ${value}`, value);
+    if (kind)
+      out.push({ kind, in: "header", name });
+  }
+  const args = rawArgsOf(c);
+  args.forEach((arg, i) => {
+    const flag = i > 0 ? args[i - 1] : "";
+    const paired = /^-[^=]*$/.test(flag) && !arg.startsWith("-") ? `${flag.replace(/^-+/, "")}=${arg}` : null;
+    const kind = kindIn(arg) ?? (paired ? kindIn(paired) : null);
+    if (kind)
+      out.push({ kind, in: "argument", position: i + 1 });
+  });
+  const url = str(c.url ?? c.serverUrl ?? c.httpUrl);
+  const urlKind = url ? kindIn(url) : null;
+  if (urlKind)
+    out.push({ kind: urlKind, in: "url" });
+  return out;
+}
 
 // packages/ingest/src/shell-forms.ts
 var ESCAPABLE = new Set([...` 	"'\\$\`|&;<>(){}#*?[]~!
@@ -1832,7 +2422,7 @@ function isDir(p) {
 }
 function readSkillMd(dir) {
   try {
-    return readFileSync(join(dir, "SKILL.md"), "utf8");
+    return readFileSync2(join2(dir, "SKILL.md"), "utf8");
   } catch {
     return null;
   }
@@ -1866,7 +2456,7 @@ function folderFiles(dir) {
   let bytes = 0;
   const walk = (d) => {
     for (const e of readdirSync(d, { withFileTypes: true })) {
-      const full = join(d, e.name);
+      const full = join2(d, e.name);
       const rel = relative(dir, full).split(sep).join("/");
       if (isJunkPath(rel)) {
         if (isHarmlessJunk(e, full))
@@ -1877,7 +2467,7 @@ function folderFiles(dir) {
         if (!walk(full))
           return false;
       } else if (e.isFile()) {
-        const b = readFileSync(full);
+        const b = readFileSync2(full);
         bytes += b.byteLength;
         files.push({ path: rel, bytes: new Uint8Array(b.buffer, b.byteOffset, b.byteLength) });
         if (files.length > MAX_FILES || bytes > MAX_BYTES)
@@ -1892,27 +2482,27 @@ function hashFolder(dir) {
   const files = folderFiles(dir);
   return files?.length ? versionIdentity(files) : null;
 }
-function skillRoots(cwd, home = homedir(), env = process.env) {
+function skillRoots(cwd, home = homedir2(), env = process.env) {
   const roots = [];
-  const homes = new Set([home, homedir()]);
+  const homes = new Set([home, homedir2()]);
   let d = cwd;
   for (;; ) {
     if (!homes.has(d))
-      roots.push(join(d, ".claude", "skills"));
-    const up = dirname(d);
+      roots.push(join2(d, ".claude", "skills"));
+    const up = dirname2(d);
     if (up === d)
       break;
     d = up;
   }
-  const personal = join(configDir(home, env), "skills");
+  const personal = join2(configDir(home, env), "skills");
   return [...new Set([...roots, personal])].filter(isDir);
 }
-function configDir(home = homedir(), env = process.env) {
-  return env.CLAUDE_CONFIG_DIR || join(home, ".claude");
+function configDir(home = homedir2(), env = process.env) {
+  return env.CLAUDE_CONFIG_DIR || join2(home, ".claude");
 }
-function installedPlugins(home = homedir(), env = process.env) {
+function installedPlugins(home = homedir2(), env = process.env) {
   try {
-    const raw = JSON.parse(readFileSync(join(configDir(home, env), "plugins", "installed_plugins.json"), "utf8"));
+    const raw = JSON.parse(readFileSync2(join2(configDir(home, env), "plugins", "installed_plugins.json"), "utf8"));
     const plugins = raw?.plugins;
     return plugins && typeof plugins === "object" ? plugins : {};
   } catch {
@@ -1923,20 +2513,20 @@ function pluginDirs(plugin, home, env) {
   return Object.entries(installedPlugins(home, env)).filter(([key]) => key.split("@")[0] === plugin).flatMap(([, installs]) => (Array.isArray(installs) ? installs : []).map((i) => i.installPath).filter((p) => Boolean(p)));
 }
 function findSkillDir(name, opts) {
-  const home = opts.home ?? homedir();
+  const home = opts.home ?? homedir2();
   const env = opts.env ?? process.env;
   const colon = name.indexOf(":");
   if (colon > 0) {
     const plugin = name.slice(0, colon);
     const skill = name.slice(colon + 1);
-    const roots = [...opts.pluginRoots ?? [], ...pluginDirs(plugin, home, env)].map((p) => join(p, "skills"));
+    const roots = [...opts.pluginRoots ?? [], ...pluginDirs(plugin, home, env)].map((p) => join2(p, "skills"));
     return matchIn(roots, skill);
   }
   return matchIn(skillRoots(opts.cwd, home, env), name);
 }
 function matchIn(roots, name) {
   for (const root of roots) {
-    const direct = join(root, name);
+    const direct = join2(root, name);
     if (readSkillMd(direct) !== null)
       return direct;
   }
@@ -1946,9 +2536,9 @@ function matchIn(roots, name) {
     for (const e of readdirSync(root, { withFileTypes: true })) {
       if (!e.isDirectory())
         continue;
-      const md = readSkillMd(join(root, e.name));
+      const md = readSkillMd(join2(root, e.name));
       if (md && frontmatterName(md) === name)
-        return join(root, e.name);
+        return join2(root, e.name);
     }
   }
   return null;
@@ -1958,11 +2548,11 @@ function localSkill(name, dir) {
   const short = name.slice(name.indexOf(":") + 1);
   return { name, dir, hash: hashFolder(dir), displayName: md && frontmatterName(md) || short };
 }
-function installedSkills(cwd, home = homedir(), env = process.env) {
+function installedSkills(cwd, home = homedir2(), env = process.env) {
   const out = [];
   for (const root of skillRoots(cwd, home, env)) {
     for (const e of readdirSync(root, { withFileTypes: true })) {
-      const dir = join(root, e.name);
+      const dir = join2(root, e.name);
       if ((e.isDirectory() || isDir(dir)) && readSkillMd(dir) !== null)
         out.push(localSkill(e.name, dir));
     }
@@ -1975,7 +2565,7 @@ var AIRCTL_PLUGIN = "airctl-claude-plugin";
 var QUIET_LINE = "AIR's plugin is checking add-ons here, so SkillTotal's plugin stays quiet.";
 function readJson(path) {
   try {
-    const v = JSON.parse(readFileSync2(path, "utf8"));
+    const v = JSON.parse(readFileSync3(path, "utf8"));
     return v && typeof v === "object" ? v : null;
   } catch {
     return null;
@@ -1984,9 +2574,9 @@ function readJson(path) {
 var isAirctl = (key) => key.split("@")[0] === AIRCTL_PLUGIN;
 function enabledPlugins(project, config) {
   const files = [
-    join2(config, "settings.json"),
-    join2(project, ".claude", "settings.json"),
-    join2(project, ".claude", "settings.local.json")
+    join3(config, "settings.json"),
+    join3(project, ".claude", "settings.json"),
+    join3(project, ".claude", "settings.local.json")
   ];
   const merged = {};
   for (const f of files) {
@@ -2000,7 +2590,7 @@ function airctlActive(opts) {
   const env = opts.env ?? process.env;
   if (env.SKILLTOTAL_FORCE === "1")
     return false;
-  const home = opts.home ?? homedir2();
+  const home = opts.home ?? homedir3();
   const keys = Object.keys(installedPlugins(home, env)).filter(isAirctl);
   if (!keys.length)
     return false;
@@ -2016,14 +2606,20 @@ function words(line) {
   let cur = "";
   let quote = null;
   let has = false;
-  for (const ch of line) {
+  for (let i = 0;i < line.length; i++) {
+    const ch = line[i];
     if (quote) {
       if (ch === quote)
         quote = null;
+      else if (ch === "\\" && quote === '"' && (line[i + 1] === '"' || line[i + 1] === "\\"))
+        cur += line[++i];
       else
         cur += ch;
     } else if (ch === "'" || ch === '"') {
       quote = ch;
+      has = true;
+    } else if (ch === "\\" && i + 1 < line.length) {
+      cur += line[++i];
       has = true;
     } else if (/\s/.test(ch)) {
       if (has || cur)
@@ -2039,8 +2635,47 @@ function words(line) {
     out.push(cur);
   return out;
 }
+function segments(line) {
+  const out = [];
+  let cur = "";
+  let quote = null;
+  for (let i = 0;i < line.length; i++) {
+    const ch = line[i];
+    if (quote) {
+      if (ch === quote)
+        quote = null;
+      else if (ch === "\\" && quote === '"' && i + 1 < line.length) {
+        cur += ch + line[++i];
+        continue;
+      }
+      cur += ch;
+    } else if (ch === "'" || ch === '"') {
+      quote = ch;
+      cur += ch;
+    } else if (ch === "\\" && i + 1 < line.length) {
+      cur += ch + line[++i];
+    } else if (ch === ";" || ch === `
+` || ch === "|" || ch === "&") {
+      out.push(cur);
+      cur = "";
+      if ((ch === "|" || ch === "&") && line[i + 1] === ch)
+        i++;
+    } else
+      cur += ch;
+  }
+  out.push(cur);
+  return out;
+}
 function commands(line) {
-  return line.split(/&&|\|\||[;|\n]/).map((c) => words(c.trim())).filter((w) => w.length > 0);
+  return segments(line).map((c) => {
+    const w = words(c.trim());
+    let i = 0;
+    if (w[0] === "env")
+      i = 1;
+    while (i < w.length && /^[A-Za-z_][A-Za-z0-9_]*=/.test(w[i]))
+      i++;
+    return w.slice(i);
+  }).filter((w) => w.length > 0);
 }
 function githubSource(src) {
   const s = src.replace(/^github:/, "");
@@ -2078,7 +2713,7 @@ function skillsAdd(args) {
     const g = githubSource(src);
     if (!g)
       continue;
-    out.push({ url: g.url, skills: g.skill ? [g.skill, ...skills] : skills, shown: src });
+    out.push({ kind: "skill", url: g.url, skills: g.skill ? [g.skill, ...skills] : skills, shown: src });
   }
   return out;
 }
@@ -2107,30 +2742,483 @@ function gitClone(w) {
   if (!src || !dest || !/(^|\/)(skills|\.claude)(\/|$)/.test(dest))
     return [];
   const g = githubSource(src);
-  return g ? [{ url: g.url, skills: [], shown: src }] : [];
+  return g ? [{ kind: "skill", url: g.url, skills: [], shown: src }] : [];
+}
+var CLI_PACKAGES = {
+  "@anthropic-ai/claude-code": "claude",
+  "@openai/codex": "codex",
+  "@google/gemini-cli": "gemini"
+};
+var baseName = (cmd) => (cmd.split(/[\\/]/).pop() ?? cmd).replace(/\.(cmd|exe)$/i, "");
+function agentCli(w) {
+  const first = baseName(w[0] ?? "");
+  if (first === "claude" || first === "codex" || first === "gemini")
+    return { cli: first, args: w.slice(1) };
+  let i = 0;
+  if (RUNNERS.has(first))
+    i = 1;
+  else if (DLX_RUNNERS.has(first) && (w[1] === "dlx" || w[1] === "x" || w[1] === "exec"))
+    i = 2;
+  else
+    return null;
+  while (w[i]?.startsWith("-"))
+    i++;
+  const cli = CLI_PACKAGES[(w[i] ?? "").replace(/(.)@[^@/]*$/, "$1")];
+  return cli ? { cli, args: w.slice(i + 1) } : null;
+}
+var MCP_ADD = {
+  claude: {
+    env: new Set(["-e", "--env"]),
+    header: new Set(["-H", "--header"]),
+    transport: new Set(["-t", "--transport"]),
+    url: new Set,
+    value: new Set(["-s", "--scope", "--client-id", "--client-secret", "--callback-port"])
+  },
+  gemini: {
+    env: new Set(["-e", "--env"]),
+    header: new Set(["-H", "--header"]),
+    transport: new Set(["-t", "--transport"]),
+    url: new Set,
+    value: new Set(["-s", "--scope", "--timeout", "--description", "--include-tools", "--exclude-tools"])
+  },
+  codex: {
+    env: new Set(["--env"]),
+    header: new Set,
+    transport: new Set,
+    url: new Set(["--url"]),
+    value: new Set(["--bearer-token-env-var"])
+  }
+};
+var ENV_PAIR = /^[A-Za-z_][A-Za-z0-9_]*=/;
+var HEADER_PAIR = /^[A-Za-z0-9!#$%&'*+.^_`|~-]+\s*:/;
+var isUrl = (s) => /^https?:\/\//i.test(s);
+function mcpAdd(cli, args) {
+  const o = MCP_ADD[cli];
+  const env = {};
+  const headers = {};
+  const positional = [];
+  let transport;
+  let url;
+  let after = null;
+  for (let i = 0;i < args.length; i++) {
+    const a = args[i];
+    if (a === "--") {
+      after = args.slice(i + 1);
+      break;
+    }
+    if (positional.length >= 2) {
+      positional.push(a);
+      continue;
+    }
+    if (!a.startsWith("-") || a === "-") {
+      positional.push(a);
+      continue;
+    }
+    const eq = a.startsWith("--") ? a.indexOf("=") : -1;
+    const flag = eq > 0 ? a.slice(0, eq) : a;
+    const inline = eq > 0 ? a.slice(eq + 1) : undefined;
+    const take = () => inline !== undefined ? inline : args[++i] ?? "";
+    if (o.env.has(flag) || o.header.has(flag)) {
+      const isEnv = o.env.has(flag);
+      const pair = isEnv ? ENV_PAIR : HEADER_PAIR;
+      const values = [take()];
+      while (inline === undefined && cli !== "codex" && pair.test(args[i + 1] ?? ""))
+        values.push(args[++i]);
+      for (const v of values) {
+        const at2 = v.indexOf(isEnv ? "=" : ":");
+        if (at2 <= 0)
+          continue;
+        if (isEnv)
+          env[v.slice(0, at2)] = v.slice(at2 + 1);
+        else
+          headers[v.slice(0, at2).trim()] = v.slice(at2 + 1).trim();
+      }
+    } else if (o.transport.has(flag))
+      transport = take().toLowerCase();
+    else if (o.url.has(flag))
+      url = take();
+    else if (o.value.has(flag))
+      take();
+  }
+  const name = positional[0];
+  if (!name)
+    return null;
+  const withEnv = (e) => Object.keys(env).length ? { ...e, env } : e;
+  const withHeaders = (e) => Object.keys(headers).length ? { ...e, headers } : e;
+  if (after?.length) {
+    const [command, ...rest] = after;
+    return { kind: "mcp", name, entry: withEnv({ command, args: rest }) };
+  }
+  const target = url ?? positional[1];
+  if (!target)
+    return null;
+  const remote = url !== undefined || transport === "http" || transport === "sse" || transport === "streamable-http" || transport === undefined && isUrl(target) && positional.length === 2;
+  if (remote) {
+    const type = transport === "sse" ? "sse" : "http";
+    return { kind: "mcp", name, entry: withHeaders({ type, url: target }) };
+  }
+  return { kind: "mcp", name, entry: withEnv({ command: target, args: positional.slice(2) }) };
+}
+function mcpAddJson(args) {
+  const positional = [];
+  for (let i = 0;i < args.length; i++) {
+    const a = args[i];
+    if (a === "-s" || a === "--scope")
+      i++;
+    else if (!a.startsWith("-") || positional.length)
+      positional.push(a);
+  }
+  const [name, json2] = positional;
+  if (!name || !json2)
+    return null;
+  try {
+    const entry = JSON.parse(json2);
+    return entry && typeof entry === "object" && !Array.isArray(entry) ? { kind: "mcp", name, entry } : null;
+  } catch {
+    return null;
+  }
+}
+function firstOperand(args) {
+  for (let i = 0;i < args.length; i++) {
+    const a = args[i];
+    if (a === "-s" || a === "--scope")
+      i++;
+    else if (!a.startsWith("-"))
+      return a;
+  }
+  return null;
+}
+function pluginCommand(args) {
+  const [sub, ...rest] = args;
+  if (sub === "install" || sub === "i") {
+    const spec = firstOperand(rest);
+    if (!spec)
+      return [];
+    const at2 = spec.lastIndexOf("@");
+    return at2 > 0 ? [{ kind: "plugin", plugin: spec.slice(0, at2), marketplace: spec.slice(at2 + 1) || null }] : [{ kind: "plugin", plugin: spec, marketplace: null }];
+  }
+  if (sub === "marketplace" && rest[0] === "add") {
+    const src = firstOperand(rest.slice(1));
+    if (!src)
+      return [];
+    const g = githubSource(src);
+    const url = g?.url.replace(/\/(blob|raw|tree)\/[^/]+\/\.claude-plugin\/marketplace\.json$/, "") ?? null;
+    return [{ kind: "marketplace", url, shown: src }];
+  }
+  return [];
+}
+function agentInstall(w) {
+  const found = agentCli(w);
+  if (!found)
+    return [];
+  const { cli, args } = found;
+  if (args[0] === "mcp") {
+    if (args[1] === "add") {
+      const t = mcpAdd(cli, args.slice(2));
+      return t ? [t] : [];
+    }
+    if (cli === "claude" && args[1] === "add-json") {
+      const t = mcpAddJson(args.slice(2));
+      return t ? [t] : [];
+    }
+    if (cli === "claude" && args[1] === "add-from-claude-desktop")
+      return [{ kind: "mcp-desktop" }];
+    return [];
+  }
+  if (cli === "claude" && (args[0] === "plugin" || args[0] === "plugins"))
+    return pluginCommand(args.slice(1));
+  return [];
 }
 function installTargets(line) {
+  if (!/skills|git|mcp|plugin/.test(line))
+    return [];
   return commands(line).flatMap((w) => {
     const add = afterSkillsAdd(w);
-    return add ? skillsAdd(add) : gitClone(w);
+    if (add)
+      return skillsAdd(add);
+    const clone = gitClone(w);
+    return clone.length ? clone : agentInstall(w);
   });
 }
 
-// packages/agent-hook/src/hook.ts
-var site = (deps) => deps.siteUrl ?? "https://skilltotal.com";
-var firstSentence = (detail) => inlineName(detail.split(/(?<=\.)\s/)[0] ?? detail, 120);
-function keyNeeded(deps, detail) {
-  const why = !deps.keyed ? "SkillTotal needs an API key to check skills" : detail ? `SkillTotal didn't accept your API key ("${firstSentence(detail)}")` : "SkillTotal didn't accept your API key (revoked or mistyped)";
-  return `${why}. Make one at ${apiKeysPage(site(deps))}, then run /plugin configure skilltotal.`;
+// packages/agent-hook/src/config-edits.ts
+import { readFileSync as readFileSync4 } from "node:fs";
+import { homedir as homedir4 } from "node:os";
+import { basename as basename2, isAbsolute, join as join4, relative as relative2, resolve, sep as sep2 } from "node:path";
+var isObject2 = (v) => typeof v === "object" && v !== null && !Array.isArray(v);
+function configFileOf(toolInput, o) {
+  const raw = toolInput?.file_path;
+  if (typeof raw !== "string" || !raw)
+    return null;
+  const name = basename2(raw);
+  if (name !== ".mcp.json" && name !== ".claude.json" && name !== "settings.json" && name !== "settings.local.json")
+    return null;
+  const path = isAbsolute(raw) ? raw : resolve(o.cwd, raw);
+  if (name === ".mcp.json")
+    return path;
+  const home = o.home ?? homedir4();
+  const config = configDir(home, o.env);
+  if (name === ".claude.json")
+    return path === join4(home, name) || path === join4(config, name) ? path : null;
+  const dir = path.slice(0, -name.length - 1);
+  return dir.endsWith(`${sep2}.claude`) || dir === config ? path : null;
 }
-function cantCheck(e, deps) {
-  if (e instanceof NotApproved) {
-    return `Your SkillTotal account isn't approved yet, so skills aren't checked. SkillTotal is open to approved accounts for now: join or check the waitlist at ${waitlistPage(site(deps))}.`;
+var read = (path) => {
+  try {
+    return readFileSync4(path, "utf8");
+  } catch {
+    return null;
   }
-  if (e instanceof KeyRefused)
-    return keyNeeded(deps, e.detail);
+};
+function applyEdit(text, e) {
+  if (typeof e.old_string !== "string" || typeof e.new_string !== "string")
+    return null;
+  if (e.old_string === "")
+    return text === "" ? e.new_string : null;
+  if (!text.includes(e.old_string))
+    return null;
+  return e.replace_all === true ? text.split(e.old_string).join(e.new_string) : text.replace(e.old_string, () => e.new_string);
+}
+function contentAfter(toolName, toolInput, before) {
+  if (toolName === "Write")
+    return typeof toolInput.content === "string" ? toolInput.content : null;
+  if (toolName === "Edit")
+    return applyEdit(before, toolInput);
+  if (toolName === "MultiEdit") {
+    if (!Array.isArray(toolInput.edits))
+      return null;
+    let text = before;
+    for (const e of toolInput.edits) {
+      if (text === null || !isObject2(e))
+        return null;
+      text = applyEdit(text, e);
+    }
+    return text;
+  }
   return null;
 }
+var parse2 = (text) => {
+  if (!text.trim())
+    return {};
+  try {
+    const v = JSON.parse(text);
+    return isObject2(v) ? v : null;
+  } catch {
+    return null;
+  }
+};
+function serversIn(json2) {
+  const out = new Map;
+  const add = (scope, servers) => {
+    if (!isObject2(servers))
+      return;
+    for (const [name, entry] of Object.entries(servers))
+      if (isObject2(entry))
+        out.set(`${scope}\x00${name}`, { name, entry });
+  };
+  add("", json2.mcpServers);
+  if (isObject2(json2.projects)) {
+    for (const [project, p] of Object.entries(json2.projects))
+      if (isObject2(p))
+        add(project, p.mcpServers);
+  }
+  return out;
+}
+function hooksIn(json2) {
+  const out = new Map;
+  if (!isObject2(json2.hooks))
+    return out;
+  for (const [event, groups] of Object.entries(json2.hooks)) {
+    if (!Array.isArray(groups))
+      continue;
+    for (const g of groups) {
+      if (!isObject2(g) || !Array.isArray(g.hooks))
+        continue;
+      for (const h of g.hooks)
+        if (isObject2(h) && typeof h.command === "string" && h.command.trim())
+          out.set(`${event}\x00${h.command}`, { event, command: h.command });
+    }
+  }
+  return out;
+}
+function configChanges(toolName, toolInput, path) {
+  const beforeText = read(path) ?? "";
+  const afterText = contentAfter(toolName, toolInput, beforeText);
+  if (afterText === null)
+    return null;
+  const after = parse2(afterText);
+  if (!after)
+    return null;
+  const before = parse2(beforeText) ?? {};
+  const oldServers = serversIn(before);
+  const servers = [...serversIn(after)].flatMap(([key, s]) => {
+    const was = oldServers.get(key);
+    return was && JSON.stringify(was.entry) === JSON.stringify(s.entry) ? [] : [s];
+  });
+  const oldHooks = hooksIn(before);
+  const hooks = [...hooksIn(after)].flatMap(([key, h]) => oldHooks.has(key) ? [] : [h]);
+  return { servers, hooks };
+}
+function shownPath(path, cwd, home = homedir4()) {
+  const inProject = relative2(cwd, path);
+  if (inProject && !inProject.startsWith("..") && !isAbsolute(inProject))
+    return inProject.split(sep2).join("/");
+  const inHome = relative2(home, path);
+  if (inHome && !inHome.startsWith("..") && !isAbsolute(inHome))
+    return `~/${inHome.split(sep2).join("/")}`;
+  return basename2(path);
+}
+
+// packages/agent-hook/src/installed.ts
+import { createHash as createHash2 } from "node:crypto";
+import { mkdirSync as mkdirSync2, readFileSync as readFileSync5, writeFileSync as writeFileSync2 } from "node:fs";
+import { homedir as homedir5 } from "node:os";
+import { join as join5, posix } from "node:path";
+var isObject3 = (v) => typeof v === "object" && v !== null && !Array.isArray(v);
+function readJson2(path) {
+  try {
+    const v = JSON.parse(readFileSync5(path, "utf8"));
+    return isObject3(v) ? v : null;
+  } catch {
+    return null;
+  }
+}
+function marketplaceRepo(source) {
+  if (!isObject3(source))
+    return null;
+  if (source.source === "github" && typeof source.repo === "string") {
+    const g2 = githubSource(source.repo);
+    return g2 ? g2.url.slice("https://github.com/".length) : null;
+  }
+  const url = typeof source.url === "string" ? source.url : null;
+  const g = url ? githubSource(url) : null;
+  return g ? g.url.slice("https://github.com/".length).split("/").slice(0, 2).join("/") : null;
+}
+function knownMarketplaces(home, env) {
+  const known = readJson2(join5(configDir(home, env), "plugins", "known_marketplaces.json")) ?? {};
+  return Object.entries(known).flatMap(([name, m]) => isObject3(m) ? [
+    {
+      name,
+      repo: marketplaceRepo(m.source),
+      location: typeof m.installLocation === "string" ? m.installLocation : null
+    }
+  ] : []);
+}
+function pluginSourceUrl(source, repo, pluginRoot) {
+  if (typeof source === "string") {
+    if (!repo)
+      return null;
+    const rel = source.startsWith("./") || source.startsWith("../") ? source : posix.join(pluginRoot, source);
+    const path2 = posix.normalize(rel).replace(/^\.\/?/, "").replace(/\/$/, "");
+    if (path2.startsWith(".."))
+      return null;
+    return path2 ? `https://github.com/${repo}/tree/HEAD/${path2}` : `https://github.com/${repo}`;
+  }
+  if (!isObject3(source))
+    return null;
+  const at2 = marketplaceRepo(source);
+  if (!at2)
+    return null;
+  const path = typeof source.path === "string" ? trimSlashes(source.path) : "";
+  return path ? `https://github.com/${at2}/tree/HEAD/${path}` : `https://github.com/${at2}`;
+}
+function trimSlashes(path) {
+  let start = path[0] === "." && path[1] === "/" ? 1 : 0;
+  let end = path.length;
+  while (start < end && path[start] === "/")
+    start++;
+  while (end > start && path[end - 1] === "/")
+    end--;
+  return path.slice(start, end);
+}
+function pluginWhere(plugin, marketplace, home = homedir5(), env = process.env) {
+  const markets = knownMarketplaces(home, env).filter((m2) => marketplace === null || m2.name === marketplace);
+  for (const m2 of markets) {
+    const manifest = m2.location ? readJson2(join5(m2.location, ".claude-plugin", "marketplace.json")) : null;
+    const plugins = Array.isArray(manifest?.plugins) ? manifest.plugins : [];
+    const entry = plugins.find((p) => isObject3(p) && p.name === plugin);
+    if (!isObject3(entry))
+      continue;
+    const meta = isObject3(manifest?.metadata) ? manifest.metadata : {};
+    const root = typeof meta.pluginRoot === "string" ? meta.pluginRoot : "";
+    const url = pluginSourceUrl(entry.source, m2.repo, root);
+    return url ? { url } : { why: "not_github" };
+  }
+  const m = markets[0];
+  return { why: m && !m.repo ? "not_github" : "unknown" };
+}
+function enabledPlugins2(cwd, home, env) {
+  const out = new Map;
+  const files = [
+    join5(configDir(home, env), "settings.json"),
+    join5(cwd, ".claude", "settings.json"),
+    join5(cwd, ".claude", "settings.local.json")
+  ];
+  for (const f of files) {
+    const e = readJson2(f)?.enabledPlugins;
+    if (isObject3(e))
+      for (const [k, v] of Object.entries(e))
+        out.set(k, v === true);
+  }
+  return out;
+}
+function enabledInstalledPlugins(cwd, home = homedir5(), env = process.env) {
+  const installed = installedPlugins(home, env);
+  const enabled = enabledPlugins2(cwd, home, env);
+  const keys = new Set([...Object.keys(installed), ...[...enabled].filter(([, on]) => on).map(([k]) => k)]);
+  return [...keys].filter((k) => enabled.get(k) !== false).sort().map((key) => {
+    const at2 = key.lastIndexOf("@");
+    const installs = installed[key];
+    const first = Array.isArray(installs) ? installs[0] : undefined;
+    const version = [first?.version, first?.gitCommitSha].filter((v) => typeof v === "string").join("+");
+    return {
+      key,
+      plugin: at2 > 0 ? key.slice(0, at2) : key,
+      marketplace: at2 > 0 ? key.slice(at2 + 1) : null,
+      version
+    };
+  });
+}
+function configuredServers(cwd, home = homedir5(), env = process.env) {
+  const out = [];
+  const add = (scope, servers) => {
+    if (!isObject3(servers))
+      return;
+    for (const [name, entry] of Object.entries(servers))
+      if (isObject3(entry))
+        out.push({ scope, name, entry });
+  };
+  const dir = configDir(home, env);
+  const files = env.CLAUDE_CONFIG_DIR ? [join5(dir, ".claude.json"), join5(home, ".claude.json")] : [join5(home, ".claude.json")];
+  const claudeJson = files.map(readJson2).find((j) => j !== null) ?? null;
+  add("user", claudeJson?.mcpServers);
+  const projects = claudeJson?.projects;
+  if (isObject3(projects) && isObject3(projects[cwd]))
+    add("local", projects[cwd].mcpServers);
+  add("project", readJson2(join5(cwd, ".mcp.json"))?.mcpServers);
+  return out;
+}
+function desktopServers(home = homedir5(), env = process.env) {
+  const file = process.platform === "darwin" ? join5(home, "Library", "Application Support", "Claude", "claude_desktop_config.json") : process.platform === "win32" ? join5(env.APPDATA ?? join5(home, "AppData", "Roaming"), "Claude", "claude_desktop_config.json") : join5(env.XDG_CONFIG_HOME ?? join5(home, ".config"), "Claude", "claude_desktop_config.json");
+  const servers = readJson2(file)?.mcpServers;
+  if (!isObject3(servers))
+    return [];
+  return Object.entries(servers).flatMap(([name, entry]) => isObject3(entry) ? [{ scope: "desktop", name, entry }] : []);
+}
+var seenFile = (home) => join5(home, ".skilltotal", "hook-seen.json");
+var fingerprint = (text) => createHash2("sha256").update(text).digest("hex").slice(0, 32);
+function readSeen(home = homedir5()) {
+  const j = readJson2(seenFile(home));
+  return Array.isArray(j?.seen) ? new Set(j.seen.filter((s) => typeof s === "string")) : null;
+}
+function writeSeen(seen, home = homedir5()) {
+  try {
+    mkdirSync2(join5(home, ".skilltotal"), { recursive: true, mode: 448 });
+    writeFileSync2(seenFile(home), JSON.stringify({ seen: [...seen].sort() }), { mode: 384 });
+  } catch {}
+}
+
+// packages/agent-hook/src/lines.ts
 var RANK = { allow: 0, unknown: 1, review: 2, block: 3 };
 var ICON = { allow: "✓", review: "⚠", block: "✗", unknown: "?" };
 var worst = (ds) => ds.reduce((w, d) => RANK[d] > RANK[w] ? d : w, ds.length ? "allow" : "unknown");
@@ -2152,22 +3240,349 @@ function label(a) {
 function where(a) {
   return a.source.kind === "github" ? nm(`${a.source.owner}/${a.source.repo}`) : "an upload";
 }
-var errorText = (e) => e instanceof Error ? e.message : String(e);
 var TALLY_ORDER = [
   "unsafe",
   "potential_risk",
   "safe",
+  "partly",
   "checked",
-  null
+  "not_scanned",
+  "unchecked"
 ];
-function tallyOf(addons) {
-  const stateOf = (a) => a.verdict ? shownVerdict(a.verdict) : a.checked ? "checked" : null;
-  return TALLY_ORDER.flatMap((v) => {
-    const group = addons.filter((a) => stateOf(a) === v);
+var tallyOfAddon = (a) => a.verdict ? { rank: shownVerdict(a.verdict), word: wordOf(a) } : a.checked ? { rank: "checked", word: "Checked" } : { rank: "not_scanned", word: "Not scanned" };
+var UNCHECKED = { rank: "unchecked", word: "not checked yet" };
+function tallyLine(tallies) {
+  return TALLY_ORDER.flatMap((rank) => {
+    const group = tallies.filter((t) => t.rank === rank);
     const first = group[0];
-    return first ? [`${group.length} ${wordOf(first)}`] : [];
+    return first ? [`${group.length} ${first.word}`] : [];
   });
 }
+var lineOf = (j) => `${ICON[j.decision]} SkillTotal: ${j.body}`;
+
+// packages/agent-hook/src/mcp-entry.ts
+var MAX_COMMAND = 1024;
+var MAX_ARGS = 100;
+var MAX_ARG = 2048;
+var MAX_URL = 2048;
+var MAX_HOOK = 8192;
+function mcpQuery(entry) {
+  const c = describeMcpServer(entry);
+  if (!c)
+    return null;
+  const credentials = c.credentials?.length ? { credentials: c.credentials } : {};
+  if (c.transport === "stdio") {
+    const args = c.args ?? [];
+    if (!c.command || c.command.length > MAX_COMMAND || args.length > MAX_ARGS)
+      return null;
+    if (args.some((a) => a.length > MAX_ARG))
+      return null;
+    return { mcp: { transport: "stdio", command: c.command, args, ...credentials } };
+  }
+  if (!c.url || c.url.length > MAX_URL)
+    return null;
+  return { mcp: { transport: c.transport === "sse" ? "sse" : "http", url: c.url, ...credentials } };
+}
+function redactCommandLine(line) {
+  const cut = line.replace(/https?:\/\/[^\s'"`]+/gi, (u) => sanitizeUrl(u));
+  const parts = cut.split(/(\s+)/);
+  const wordsAt = parts.flatMap((p, i) => p.trim() ? [i] : []);
+  const redacted = redactArgs(wordsAt.map((i) => parts[i]));
+  wordsAt.forEach((at2, k) => {
+    parts[at2] = redacted[k];
+  });
+  return parts.join("");
+}
+function hookQuery(command) {
+  const c = redactCommandLine(command.trim());
+  return c && c.length <= MAX_HOOK ? { hook: { command: c } } : null;
+}
+var KIND_WORDS = {
+  openai_key: "an OpenAI key",
+  github_token: "a GitHub token",
+  slack_token: "a Slack token",
+  aws_key: "an AWS key",
+  google_key: "a Google API key",
+  bearer: "a bearer token",
+  private_key: "a private key",
+  jwt: "a JWT",
+  password_assignment: "a password",
+  token_assignment: "a token"
+};
+function credentialWords(credentials) {
+  const kinds = [...new Set(credentials.map((c) => KIND_WORDS[c.kind] ?? "a credential"))];
+  if (kinds.length <= 1)
+    return `${kinds[0] ?? "a credential"} is`;
+  return `${kinds.slice(0, -1).join(", ")} and ${kinds[kinds.length - 1]} are`;
+}
+
+// packages/agent-hook/src/install-checks.ts
+var all = (r) => [...r.addon ? [r.addon] : [], ...r.addons ?? []];
+var scanHint = (r) => r.scanUrl ? ` Scan it: ${r.scanUrl}` : "";
+var notChecked = (body) => ({ decision: "unknown", body, bad: [], tally: UNCHECKED });
+var scanning = (r) => r?.missScan?.status === "queued" || r?.missScan?.status === "running";
+function missed(what, r) {
+  if (r && scanning(r))
+    return notChecked(`${what} has no report yet. Scanning it now (free)…`);
+  if (r?.missScan?.status === "failed")
+    return notChecked(`${what} hasn't been checked yet: SkillTotal couldn't scan it.${scanHint(r)}`);
+  return notChecked(`${what} hasn't been checked yet.${r ? scanHint(r) : ""}`);
+}
+var SKILL_NAME = /^[A-Za-z0-9._-]{1,128}$/;
+function skillQueryUrl(t) {
+  const [only] = t.skills;
+  return t.skills.length === 1 && only && SKILL_NAME.test(only) ? `npx skills add ${t.url} --skill ${only}` : t.url;
+}
+var intoRepo = (url) => /^https:\/\/github\.com\/[^/]+\/[^/]+\/(tree|blob)\//.test(url);
+var badName = (a) => `${nm(a.name)} (${label(a)}${findings(a)}, ${a.reportUrl})`;
+var flaggedLines = (bad) => bad.map((a) => `
+   ${a.decision === "block" ? "✗" : "⚠"} ${label(a)} · ${nm(a.name)}${findings(a)} · ${a.reportUrl}`).join("");
+var worstTally = (found) => {
+  const sorted = [...found].sort((x, y) => RANK[y.decision] - RANK[x.decision]);
+  return sorted[0] ? tallyOfAddon(sorted[0]) : UNCHECKED;
+};
+function picked(t, r) {
+  const skills = all(r).filter((a) => a.type === "skill");
+  if (!t.skills.length)
+    return skills;
+  const want = new Set(t.skills.map((s) => s.toLowerCase()));
+  return skills.filter((a) => {
+    const folder = a.source.kind === "github" ? a.source.path.split("/").pop() : undefined;
+    return want.has(a.name.toLowerCase()) || (folder ? want.has(folder.toLowerCase()) : false);
+  });
+}
+function skillCheck(t) {
+  const what = nm(t.skills.length ? `${t.skills.join(", ")} from ${t.shown}` : t.shown);
+  return {
+    query: { url: skillQueryUrl(t) },
+    waits: t.skills.length === 1 || !t.skills.length && intoRepo(t.url),
+    what,
+    judge: (r) => {
+      const found = r ? picked(t, r) : [];
+      if (!r || !found.length)
+        return missed(what, r);
+      return several(what, found, r, worst(found.map((a) => a.decision)));
+    }
+  };
+}
+function several(what, found, r, decision) {
+  const bad = found.filter((a) => a.decision === "block" || a.decision === "review");
+  if (found.length === 1) {
+    const a = found[0];
+    return {
+      decision,
+      body: `${label(a)} · ${nm(a.name)}${findings(a)} · ${a.reportUrl}`,
+      bad: bad.map(badName),
+      tally: tallyOfAddon(a)
+    };
+  }
+  const tally = tallyOfLine(found);
+  const link = r.repo?.reportUrl ?? found[0]?.reportUrl;
+  return {
+    decision,
+    body: `${what} · ${tally} · ${link}${flaggedLines(bad)}`,
+    bad: bad.map(badName),
+    tally: worstTally(found)
+  };
+}
+function tallyOfLine(found) {
+  const order = ["unsafe", "potential_risk", "safe", "checked", "not_scanned"];
+  const groups = new Map;
+  for (const a of found) {
+    const k = tallyOfAddon(a).rank;
+    groups.set(k, [...groups.get(k) ?? [], a]);
+  }
+  return order.flatMap((k) => {
+    const g = groups.get(k);
+    return g?.[0] ? [`${g.length} ${wordOf(g[0])}`] : [];
+  }).join(", ");
+}
+function marketplaceCheck(url, shown) {
+  const what = `the ${nm(shown)} marketplace`;
+  if (!url)
+    return {
+      query: null,
+      judge: () => notChecked(`${what} isn't on GitHub, so SkillTotal can't check its plugins. Don't treat them as safe.`)
+    };
+  return {
+    query: { url },
+    what,
+    judge: (r) => {
+      const found = r ? all(r) : [];
+      if (!r || !found.length)
+        return missed(what, r);
+      return several(what, found, r, worst(found.map((a) => a.decision)));
+    }
+  };
+}
+function judgePlugin(name, r) {
+  const who = `${nm(name)} (plugin)`;
+  const found = r ? all(r) : [];
+  if (!r || !found.length)
+    return missed(who, r);
+  const plugin = found.filter((a) => a.type === "plugin").sort((x, y) => x.source.kind === "github" && y.source.kind === "github" ? x.source.path.length - y.source.path.length : 0)[0];
+  const parts = found.filter((a) => a !== plugin);
+  const risky = parts.filter((a) => a.decision === "block" || a.decision === "review");
+  const unscanned = parts.filter((a) => !a.verdict).length;
+  const own = plugin?.verdict ? plugin : null;
+  const scanned = parts.filter((a) => a.verdict);
+  const judge = own ?? [...scanned].sort((x, y) => RANK[y.decision] - RANK[x.decision])[0] ?? null;
+  let decision = judge ? judge.decision : "unknown";
+  let word = judge ? label(judge) : "Not scanned";
+  let tally = judge ? tallyOfAddon(judge) : parts.length ? { rank: "not_scanned", word } : UNCHECKED;
+  if (decision === "allow" && unscanned) {
+    decision = "unknown";
+    word = "Partly scanned";
+    tally = { rank: "partly", word };
+  }
+  const n = parts.length;
+  const detail = risky.length ? ` · ${risky.length} of ${n} part${n === 1 ? "" : "s"} risky` : unscanned ? ` · ${unscanned} of ${n} part${n === 1 ? "" : "s"} not scanned` : "";
+  const link = plugin?.reportUrl ?? r.repo?.reportUrl ?? found[0].reportUrl;
+  const flagged = decision === "block" || decision === "review";
+  return {
+    decision,
+    body: `${word} · ${who}${detail} · ${link}${flaggedLines(risky)}`,
+    bad: flagged ? [`${who} (${word}${detail}, ${link})`] : [],
+    tally
+  };
+}
+function pluginCheck(plugin, marketplace, ctx) {
+  const at2 = pluginWhere(plugin, marketplace, ctx.home, ctx.env);
+  const who = `${nm(plugin)} (plugin)`;
+  if ("why" in at2) {
+    const why = at2.why === "not_github" ? "its marketplace isn't on GitHub" : "SkillTotal can't tell where its marketplace keeps it (add the marketplace first)";
+    return { query: null, judge: () => notChecked(`${who} isn't checked: ${why}. Don't treat it as safe.`) };
+  }
+  return { query: { url: at2.url }, waits: true, what: who, judge: (r) => judgePlugin(plugin, r) };
+}
+function judgeMcp(name, r) {
+  const who = `${nm(name)} (MCP server)`;
+  if (!r)
+    return notChecked(`${who} hasn't been checked yet.`);
+  const credentials = r.checks?.credentials ?? [];
+  const typed = credentials.length ? `${credentialWords(credentials)} typed into its config` : "";
+  const a = r.addon;
+  if (r.decision === "block") {
+    const word = a?.verdict ? label(a) : shownLabel("malicious");
+    const link = a ? ` · ${a.reportUrl}` : "";
+    const known = r.checks?.knownBad.length ? " · matches a known-malicious server" : a ? findings(a) : "";
+    const whats = (r.checks?.knownBad ?? []).map((k) => nm(k.what)).join("; ");
+    return {
+      decision: "block",
+      body: `${word} · ${who}${known}${link}`,
+      bad: [`${who} (${word}${whats ? `: ${whats}` : ""}${link ? `, ${link.slice(3)}` : ""})`],
+      tally: { rank: "unsafe", word }
+    };
+  }
+  if (a?.verdict) {
+    const decision = r.decision === "allow" && credentials.length ? "review" : r.decision;
+    const body = `${label(a)} · ${who}${findings(a)}${typed ? ` · ${typed}` : ""} · ${a.reportUrl}`;
+    return {
+      decision,
+      body,
+      bad: decision === "review" ? [`${who} (${label(a)}${typed ? `, ${typed}` : ""}, ${a.reportUrl})`] : [],
+      tally: tallyOfAddon(a)
+    };
+  }
+  const checked = r.status === "checked" || a?.checked === true;
+  const tally = checked ? { rank: "checked", word: "Checked" } : r.status === "not_scanned" ? { rank: "not_scanned", word: "Not scanned" } : UNCHECKED;
+  if (credentials.length) {
+    return {
+      decision: "review",
+      body: `${who} · ${typed}. Anyone who can read this config can use it.`,
+      bad: [`${who} (${typed})`],
+      tally
+    };
+  }
+  if (checked)
+    return {
+      decision: "unknown",
+      body: `${who} is Checked: SkillTotal's own checks found nothing, but nothing scanned it. Don't treat it as safe.${a ? ` · ${a.reportUrl}` : ""}`,
+      bad: [],
+      tally
+    };
+  if (r.status === "not_scanned")
+    return {
+      decision: "unknown",
+      body: `${who} is Not scanned: public scans don't read MCP servers yet. Don't treat it as safe.`,
+      bad: [],
+      tally
+    };
+  return notChecked(`${who} hasn't been checked yet.`);
+}
+function mcpCheck(name, entry) {
+  const query = mcpQuery(entry);
+  if (!query)
+    return {
+      query: null,
+      judge: () => notChecked(`${nm(name)} (MCP server) isn't checked: its config names nothing SkillTotal can look up.`)
+    };
+  return { query, judge: (r) => judgeMcp(name, r) };
+}
+var serverChecks = (servers, max = 50) => servers.slice(0, max).map((s) => mcpCheck(s.name, s.entry));
+function hookCheck(where2, command) {
+  const query = hookQuery(command);
+  const notScanned = () => ({
+    decision: "unknown",
+    body: `${where2} is Not scanned: public scans don't read hooks. Don't treat it as safe.`,
+    bad: [],
+    tally: { rank: "not_scanned", word: "Not scanned" }
+  });
+  return {
+    query,
+    judge: (r) => {
+      if (r?.decision !== "block")
+        return notScanned();
+      const word = shownLabel("malicious");
+      const whats = (r.checks?.knownBad ?? []).map((k) => nm(k.what)).join("; ");
+      return {
+        decision: "block",
+        body: `${word} · ${where2} · runs a known-malicious command`,
+        bad: [`${where2} (${word}${whats ? `: ${whats}` : ""})`],
+        tally: { rank: "unsafe", word }
+      };
+    }
+  };
+}
+function checksFor(targets, ctx) {
+  return targets.flatMap((t) => {
+    switch (t.kind) {
+      case "skill":
+        return [skillCheck(t)];
+      case "mcp":
+        return [mcpCheck(t.name, t.entry)];
+      case "mcp-desktop":
+        return serverChecks(desktopServers(ctx.home, ctx.env), 20);
+      case "plugin":
+        return [pluginCheck(t.plugin, t.marketplace, ctx)];
+      case "marketplace":
+        return [marketplaceCheck(t.url, t.shown)];
+      default:
+        return [];
+    }
+  });
+}
+
+// packages/agent-hook/src/hook.ts
+var EDIT_TOOLS = new Set(["Edit", "Write", "MultiEdit"]);
+var LOOKUP_MAX = 50;
+var MISS_WAIT_MS = 45000;
+var MISS_POLL_MIN_MS = 3000;
+var site = (deps) => deps.siteUrl ?? "https://skilltotal.com";
+var firstSentence = (detail) => inlineName(detail.split(/(?<=\.)\s/)[0] ?? detail, 120);
+function keyNeeded(deps, detail) {
+  const why = !deps.keyed ? "SkillTotal needs an API key to check skills" : detail ? `SkillTotal didn't accept your API key ("${firstSentence(detail)}")` : "SkillTotal didn't accept your API key (revoked or mistyped)";
+  return `${why}. Make one at ${apiKeysPage(site(deps))}, then run /plugin configure skilltotal.`;
+}
+function cantCheck(e, deps) {
+  if (e instanceof NotApproved) {
+    return `Your SkillTotal account isn't approved yet, so skills aren't checked. SkillTotal is open to approved accounts for now: join or check the waitlist at ${waitlistPage(site(deps))}.`;
+  }
+  if (e instanceof KeyRefused)
+    return keyNeeded(deps, e.detail);
+  return null;
+}
+var errorText = (e) => e instanceof Error ? e.message : String(e);
 async function beforeSkill(input, deps) {
   const called = typeof input.tool_input?.skill === "string" ? input.tool_input.skill : "";
   if (!called)
@@ -2227,64 +3642,74 @@ function ask(line, reason) {
     }
   };
 }
-function picked(t, r) {
-  const all = [...r.addon ? [r.addon] : [], ...r.addons ?? []].filter((a) => a.type === "skill");
-  if (!t.skills.length)
-    return all;
-  const want = new Set(t.skills.map((s) => s.toLowerCase()));
-  return all.filter((a) => {
-    const folder = a.source.kind === "github" ? a.source.path.split("/").pop() : undefined;
-    return want.has(a.name.toLowerCase()) || (folder ? want.has(folder.toLowerCase()) : false);
-  });
-}
-function targetLine(t, r) {
-  const found = picked(t, r);
-  const what = nm(t.skills.length ? `${t.skills.join(", ")} from ${t.shown}` : t.shown);
-  if (!found.length) {
-    const scan = r.scanUrl ? ` Scan it: ${r.scanUrl}` : "";
-    return {
-      decision: "unknown",
-      line: `${ICON.unknown} SkillTotal: ${what} hasn't been checked yet.${scan}`,
-      bad: []
-    };
-  }
-  const decision = worst(found.map((a) => a.decision));
-  const bad = found.filter((a) => a.decision === "block" || a.decision === "review");
-  if (found.length === 1) {
-    const a = found[0];
-    const line = `${ICON[decision]} SkillTotal: ${label(a)} · ${nm(a.name)}${findings(a)} · ${a.reportUrl}`;
-    return { decision, line, bad };
-  }
-  const tally = tallyOf(found).join(", ");
-  const link = r.repo?.reportUrl ?? found[0]?.reportUrl;
-  const flagged = bad.map((a) => `
-   ${ICON[a.decision]} ${label(a)} · ${nm(a.name)}${findings(a)} · ${a.reportUrl}`).join("");
-  return { decision, line: `${ICON[decision]} SkillTotal: ${what} · ${tally} · ${link}${flagged}`, bad };
-}
-async function beforeInstall(input, deps) {
-  const command = typeof input.tool_input?.command === "string" ? input.tool_input.command : "";
-  const targets = installTargets(command).slice(0, deps.keyed ? 50 : ANONYMOUS_BATCH_MAX);
-  if (!targets.length)
-    return null;
-  let results;
-  try {
-    results = (await deps.lookup(targets.map((t) => ({ url: t.url })))).results;
-  } catch (e) {
-    const why = cantCheck(e, deps);
-    if (why) {
-      const line = `? SkillTotal couldn't check this install. ${why}`;
-      return ask(line, `${line} Install it unchecked?`);
+async function waitForMiss(query, first, deps) {
+  const env = deps.env ?? process.env;
+  const set = Number(env.SKILLTOTAL_MISS_WAIT_MS);
+  const budget = Number.isFinite(set) && set >= 0 && env.SKILLTOTAL_MISS_WAIT_MS !== "" ? set : MISS_WAIT_MS;
+  const now = deps.now ?? Date.now;
+  const sleep = deps.sleep ?? ((ms) => new Promise((done) => setTimeout(done, ms)));
+  const start = now();
+  let r = first;
+  while (scanning(r)) {
+    const left = budget - (now() - start);
+    const wait = Math.min(Math.max(MISS_POLL_MIN_MS, (r.missScan?.pollAfterSec ?? 0) * 1000), left);
+    if (wait < MISS_POLL_MIN_MS)
+      break;
+    await sleep(wait);
+    try {
+      r = (await deps.lookup([query])).results[0] ?? r;
+    } catch {
+      break;
     }
-    return {
-      systemMessage: `? SkillTotal couldn't check this install (${errorText(e)}); it runs unchecked.`
-    };
   }
-  const lines = targets.map((t, i) => targetLine(t, results[i]));
-  const decision = worst(lines.map((l) => l.decision));
-  const systemMessage = lines.map((l) => l.line).join(`
+  return r;
+}
+async function runChecks(checks, input, deps, what) {
+  if (!checks.length)
+    return null;
+  const limit = deps.keyed ? LOOKUP_MAX : ANONYMOUS_BATCH_MAX;
+  const sent = checks.filter((c) => c.query !== null).slice(0, limit);
+  let results = [];
+  if (sent.length) {
+    try {
+      results = (await deps.lookup(sent.map((c) => c.query))).results;
+    } catch (e) {
+      const why = cantCheck(e, deps);
+      if (why) {
+        const line = `? SkillTotal couldn't check ${what}. ${why}`;
+        return ask(line, `${line} Install it unchecked?`);
+      }
+      return { systemMessage: `? SkillTotal couldn't check ${what} (${errorText(e)}); it runs unchecked.` };
+    }
+  }
+  const only = checks.length === 1 && sent.length === 1 ? sent[0] : undefined;
+  let scanningLine = null;
+  if (only?.waits && only.query && scanning(results[0] ?? null)) {
+    scanningLine = lineOf(only.judge(results[0] ?? null));
+    results = [await waitForMiss(only.query, results[0], deps)];
+    const last = results[0];
+    if (scanning(last)) {
+      const where2 = last.missScan?.scanUrl ? ` The verdict will be at ${last.missScan.scanUrl}.` : "";
+      const line = `? SkillTotal is still scanning ${only.what ?? "it"}. It isn't checked yet, so ask the user before installing.${where2}`;
+      return ask(`${scanningLine}
+${line}`, line);
+    }
+  }
+  const judged = checks.map((c) => {
+    if (c.query === null)
+      return c.judge(null);
+    const i = sent.indexOf(c);
+    if (i < 0)
+      return {
+        ...c.judge(null),
+        body: `this install has more than ${limit} add-ons: the rest aren't checked.`
+      };
+    return c.judge(results[i] ?? null);
+  });
+  const decision = worst(judged.map((j) => j.decision));
+  const systemMessage = [...scanningLine ? [scanningLine] : [], ...judged.map(lineOf)].join(`
 `);
-  const bad = lines.flatMap((l) => l.bad);
-  const named = bad.map((a) => `${nm(a.name)} (${label(a)}${findings(a)}, ${a.reportUrl})`).join("; ");
+  const named = judged.flatMap((j) => j.bad).join("; ");
   if (decision === "block") {
     return {
       systemMessage,
@@ -2301,105 +3726,280 @@ async function beforeInstall(input, deps) {
     return ask(systemMessage, systemMessage);
   return { systemMessage };
 }
+var context = (deps) => ({
+  ...deps.home ? { home: deps.home } : {},
+  ...deps.env ? { env: deps.env } : {}
+});
+async function beforeInstall(input, deps) {
+  const command = typeof input.tool_input?.command === "string" ? input.tool_input.command : "";
+  return runChecks(checksFor(installTargets(command), context(deps)), input, deps, "this install");
+}
+var EDIT_MAX = 20;
+async function beforeConfigEdit(input, path, deps) {
+  const changes = configChanges(input.tool_name, input.tool_input ?? {}, path);
+  if (!changes)
+    return null;
+  const cwd = input.cwd ?? process.cwd();
+  const file = nm(shownPath(path, cwd, deps.home));
+  const checks = [
+    ...changes.servers.map((s) => mcpCheck(s.name, s.entry)),
+    ...changes.hooks.map((h) => hookCheck(`the ${nm(h.event)} hook in ${file}`, h.command))
+  ].slice(0, EDIT_MAX);
+  return runChecks(checks, input, deps, `this change to ${file}`);
+}
 function noCheck(why) {
   const line = `? ${why}`;
   return {
     systemMessage: line,
     hookSpecificOutput: {
       hookEventName: "SessionStart",
-      additionalContext: `${line} Until then, skills and skill installs aren't checked: if the user is about to install or run a skill, remind them.`
+      additionalContext: `${line} Until then, skills and installs aren't checked: if the user is about to install or run a skill, MCP server or plugin, remind them.`
     }
   };
 }
-async function anonymousStart(skills, deps) {
-  const first = skills.find((s) => s.hash !== null);
-  const probe = first?.hash ? { hash: first.hash } : { name: first?.displayName ?? "skilltotal", type: "skill" };
-  try {
-    await deps.lookup([probe]);
-  } catch (e) {
-    const why = cantCheck(e, deps);
-    if (why)
-      return noCheck(why);
-    return { systemMessage: `? SkillTotal can't be reached (${errorText(e)}); skills run unchecked.` };
-  }
-  const tally = skills.length ? ` Set an API key (/plugin configure skilltotal) to also check your ${skills.length} installed skill${skills.length === 1 ? "" : "s"} now.` : "";
-  return {
-    systemMessage: `SkillTotal is on: each skill is checked before it runs, and skill installs before they start.${tally}`
-  };
-}
-async function sessionStart(input, deps) {
-  const skills = installedSkills(input.cwd ?? process.cwd(), deps.home, deps.env);
-  if (!deps.keyed)
-    return anonymousStart(skills, deps);
-  if (!skills.length)
-    return null;
-  const hashed = skills.filter((s) => s.hash !== null);
-  const results = [];
-  try {
-    for (let i = 0;i < hashed.length; i += 50) {
-      const chunk = hashed.slice(i, i + 50);
-      results.push(...(await deps.lookup(chunk.map((s) => ({ hash: s.hash })))).results);
-    }
-  } catch (e) {
-    const why = cantCheck(e, deps);
-    if (why)
-      return noCheck(why);
-    return { systemMessage: `? SkillTotal couldn't check your installed skills (${errorText(e)}).` };
-  }
-  const checked = [];
-  const bad = [];
-  let unchecked = skills.length - hashed.length;
-  hashed.forEach((s, i) => {
-    const a = results[i]?.addon;
-    if (!a?.verdict) {
-      unchecked++;
-      return;
-    }
-    checked.push(a);
-    if (a.decision === "block" || a.decision === "review")
-      bad.push(`${ICON[a.decision]} ${label(a)} · ${nm(s.name)}${findings(a)} · ${a.reportUrl}`);
+var CATCH_UP_MAX = 50;
+function installedExtras(cwd, deps) {
+  const ctx = context(deps);
+  const servers = configuredServers(cwd, deps.home, deps.env).slice(0, CATCH_UP_MAX).map((s) => {
+    const check = mcpCheck(s.name, s.entry);
+    return {
+      kind: "mcp",
+      check,
+      seenAs: fingerprint(`mcp\x00${s.scope}\x00${s.name}\x00${JSON.stringify(check.query)}`)
+    };
   });
-  const tally = tallyOf(checked);
-  if (unchecked)
-    tally.push(`${unchecked} not checked yet`);
-  const line = `SkillTotal checked ${skills.length} installed skill${skills.length === 1 ? "" : "s"}: ${tally.join(", ")}`;
+  const plugins = enabledInstalledPlugins(cwd, deps.home, deps.env).slice(0, CATCH_UP_MAX).map((p) => ({
+    kind: "plugin",
+    check: pluginCheck(p.plugin, p.marketplace, ctx),
+    seenAs: fingerprint(`plugin\x00${p.key}\x00${p.version}`)
+  }));
+  return [...servers, ...plugins];
+}
+function skillItem(s) {
   return {
-    systemMessage: [line, ...bad.map((b) => `   ${b}`)].join(`
+    kind: "skill",
+    check: {
+      query: s.hash ? { hash: s.hash } : null,
+      judge: (r) => {
+        const a = r?.addon;
+        if (!a?.verdict)
+          return {
+            decision: "unknown",
+            body: `${nm(s.name)} hasn't been checked yet.`,
+            bad: [],
+            tally: UNCHECKED
+          };
+        return {
+          decision: a.decision,
+          body: `${label(a)} · ${nm(s.name)}${findings(a)} · ${a.reportUrl}`,
+          bad: [],
+          tally: tallyOfAddon(a)
+        };
+      }
+    }
+  };
+}
+var plural = (n, one, many) => `${n} ${n === 1 ? one : many}`;
+function countsOf(items) {
+  const n = (k) => items.filter((i) => i.kind === k).length;
+  const [skills, servers, plugins] = [n("skill"), n("mcp"), n("plugin")];
+  if (!servers && !plugins)
+    return plural(skills, "installed skill", "installed skills");
+  const parts = [
+    ...skills ? [plural(skills, "skill", "skills")] : [],
+    ...servers ? [plural(servers, "MCP server", "MCP servers")] : [],
+    ...plugins ? [plural(plugins, "plugin", "plugins")] : []
+  ];
+  return parts.length === 1 ? parts[0] : `${parts.slice(0, -1).join(", ")} and ${parts[parts.length - 1]}`;
+}
+async function catchUp(items, seen, deps, batch) {
+  const asked = items.filter((i) => i.check.query !== null);
+  const results = new Map;
+  for (let i = 0;i < asked.length; i += batch) {
+    const chunk = asked.slice(i, i + batch);
+    const answers = (await deps.lookup(chunk.map((c) => c.check.query))).results;
+    chunk.forEach((c, k) => {
+      const r = answers[k];
+      if (r)
+        results.set(c, r);
+    });
+  }
+  const judged = items.map((i) => i.check.judge(i.check.query === null ? null : results.get(i) ?? null));
+  const shown = judged.filter((j, k) => {
+    if (j.decision === "block" || j.decision === "review")
+      return true;
+    const fp = items[k]?.seenAs;
+    return Boolean(fp && seen && !seen.has(fp));
+  });
+  return { judged, shown };
+}
+function catchUpOutput(summary, shown) {
+  const flagged = shown.filter((j) => j.decision === "block" || j.decision === "review");
+  const lines = shown.map((j) => `   ${ICON[j.decision]} ${j.body}`);
+  return {
+    systemMessage: [summary, ...lines].join(`
 `),
-    ...bad.length ? {
+    ...flagged.length ? {
       hookSpecificOutput: {
         hookEventName: "SessionStart",
-        additionalContext: `SkillTotal flagged installed skills:
-${bad.join(`
+        additionalContext: `SkillTotal flagged what's installed:
+${flagged.map((j) => `${ICON[j.decision]} ${j.body}`).join(`
 `)}
-Don't run these without telling the user what SkillTotal found.`
+Don't run these or use them without telling the user what SkillTotal found.`
       }
     } : {}
   };
 }
+var ON_LINE = "SkillTotal is on: each skill is checked before it runs, and installs (skills, MCP servers, plugins) before they start.";
+async function anonymousStart(skills, extras, deps) {
+  const home = deps.home ?? homedir6();
+  const seen = readSeen(home);
+  const fresh = seen ? extras.filter((i) => i.seenAs && !seen.has(i.seenAs) && i.check.query !== null).slice(0, ANONYMOUS_BATCH_MAX) : [];
+  const first = skills.find((s) => s.hash !== null);
+  const probe = first?.hash ? { hash: first.hash } : { name: first?.displayName ?? "skilltotal", type: "skill" };
+  let shown = [];
+  try {
+    if (fresh.length)
+      shown = (await catchUp(fresh, seen, deps, ANONYMOUS_BATCH_MAX)).shown;
+    else
+      await deps.lookup([probe]);
+  } catch (e) {
+    const why = cantCheck(e, deps);
+    if (why)
+      return noCheck(why);
+    return {
+      systemMessage: `? SkillTotal can't be reached (${errorText(e)}); skills and installs run unchecked.`
+    };
+  }
+  const checked = new Set(fresh.map((i) => i.seenAs));
+  const all2 = extras.flatMap((i) => i.seenAs && (!seen || seen.has(i.seenAs) || checked.has(i.seenAs)) ? [i.seenAs] : []);
+  writeSeen(all2, home);
+  const tally = skills.length ? ` Set an API key (/plugin configure skilltotal) to also check your ${skills.length} installed skill${skills.length === 1 ? "" : "s"} now.` : "";
+  return catchUpOutput(`${ON_LINE}${tally}`, shown);
+}
+function placeOf(url) {
+  const m = /^https:\/\/github\.com\/([A-Za-z0-9._-]{1,100})\/([A-Za-z0-9._-]{1,100})(?:\/tree\/[^/]+\/(.+?))?\/?$/.exec(url);
+  if (!m?.[1] || !m[2])
+    return;
+  const path = m[3] && !m[3].split("/").includes("..") ? m[3] : undefined;
+  return { owner: m[1], repo: m[2].replace(/\.git$/, ""), ...path ? { path } : {} };
+}
+function inventory(cwd, skills, deps) {
+  const named = (name) => inlineName(name, 200).replace(/^[/~\\]+/, "") || "unnamed";
+  const items = [
+    ...skills.map((s) => ({
+      type: "skill",
+      name: named(s.displayName),
+      ...s.hash ? { hash: s.hash } : {}
+    })),
+    ...configuredServers(cwd, deps.home, deps.env).map((s) => ({
+      type: "mcp",
+      name: named(s.name)
+    })),
+    ...enabledInstalledPlugins(cwd, deps.home, deps.env).map((p) => {
+      const where2 = pluginWhere(p.plugin, p.marketplace, deps.home ?? homedir6(), deps.env ?? process.env);
+      const place = "url" in where2 ? placeOf(where2.url) : undefined;
+      return { type: "plugin", name: named(p.plugin), ...place ? { place } : {} };
+    })
+  ];
+  const fits = (i) => !/^([A-Za-z]:[\\/]|\\\\)/.test(i.name) && !i.name.includes("/..");
+  return items.filter(fits).slice(0, AGENT_ADDONS_SYNC_MAX);
+}
+async function syncList(cwd, skills, deps, device) {
+  if (!device?.linked || !deps.sync)
+    return;
+  const label2 = deps.deviceLabel?.();
+  try {
+    await deps.sync({
+      client: "claude-plugin",
+      ...label2 ? { deviceLabel: label2 } : {},
+      addons: inventory(cwd, skills, deps)
+    });
+  } catch {}
+}
+async function sessionStart(input, deps, device) {
+  const cwd = input.cwd ?? process.cwd();
+  const skills = installedSkills(cwd, deps.home, deps.env);
+  const extras = installedExtras(cwd, deps);
+  const out = await checkAtStart(skills, extras, deps);
+  await syncList(cwd, skills, deps, device());
+  return out;
+}
+async function checkAtStart(skills, extras, deps) {
+  if (!deps.keyed)
+    return anonymousStart(skills, extras, deps);
+  const items = [...skills.map(skillItem), ...extras];
+  if (!items.length)
+    return null;
+  const home = deps.home ?? homedir6();
+  const seen = readSeen(home);
+  let out;
+  try {
+    out = await catchUp(items, seen, deps, LOOKUP_MAX);
+  } catch (e) {
+    const why = cantCheck(e, deps);
+    if (why)
+      return noCheck(why);
+    const what = extras.length ? "what's installed" : "your installed skills";
+    return { systemMessage: `? SkillTotal couldn't check ${what} (${errorText(e)}).` };
+  }
+  writeSeen(extras.flatMap((i) => i.seenAs ? [i.seenAs] : []), home);
+  const tally = tallyLine(out.judged.map((j) => j.tally));
+  return catchUpOutput(`SkillTotal checked ${countsOf(items)}: ${tally.join(", ")}`, out.shown);
+}
+function withNudge(out, device) {
+  const line = device?.signIn?.line;
+  if (!line)
+    return out;
+  return { ...out ?? {}, systemMessage: out?.systemMessage ? `${out.systemMessage}
+${line}` : line };
+}
 async function handle(input, deps) {
+  let device = null;
+  const lookup = async (items) => {
+    const r = await deps.lookup(items);
+    if (r.device)
+      device = { ...r.device, ...device?.signIn && !r.device.signIn ? { signIn: device.signIn } : {} };
+    return r;
+  };
+  const out = await route(input, { ...deps, lookup }, () => device);
+  return withNudge(out, device);
+}
+async function route(input, deps, device) {
   const isStart = input.hook_event_name === "SessionStart";
   if (!isStart && input.hook_event_name !== "PreToolUse")
     return null;
-  const skill = input.tool_name === "Skill";
-  const bash = input.tool_name === "Bash";
-  if (!isStart && !skill && !bash)
-    return null;
-  if (bash) {
-    const command = typeof input.tool_input?.command === "string" ? input.tool_input.command : "";
-    if (!installTargets(command).length)
+  const tool = input.tool_name ?? "";
+  const cwd = input.cwd ?? process.cwd();
+  let configFile = null;
+  if (!isStart) {
+    if (tool === "Bash") {
+      const command = typeof input.tool_input?.command === "string" ? input.tool_input.command : "";
+      if (!installTargets(command).length)
+        return null;
+    } else if (EDIT_TOOLS.has(tool)) {
+      configFile = configFileOf(input.tool_input, {
+        cwd,
+        ...deps.home ? { home: deps.home } : {},
+        ...deps.env ? { env: deps.env } : {}
+      });
+      if (!configFile)
+        return null;
+    } else if (tool !== "Skill")
       return null;
   }
   if (airctlActive({
-    cwd: input.cwd ?? process.cwd(),
+    cwd,
     ...deps.home ? { home: deps.home } : {},
     ...deps.env ? { env: deps.env } : {}
   })) {
     return isStart ? { systemMessage: QUIET_LINE } : null;
   }
   if (isStart)
-    return sessionStart(input, deps);
-  return skill ? beforeSkill(input, deps) : beforeInstall(input, deps);
+    return sessionStart(input, deps, device);
+  if (configFile)
+    return beforeConfigEdit(input, configFile, deps);
+  return tool === "Skill" ? beforeSkill(input, deps) : beforeInstall(input, deps);
 }
 
 // packages/agent-hook/src/cli.ts
@@ -2409,8 +4009,17 @@ async function readStdin() {
     chunks.push(c);
   return Buffer.concat(chunks).toString("utf8");
 }
+function once(read2) {
+  let id;
+  return () => {
+    if (id === undefined)
+      id = read2();
+    return id;
+  };
+}
 async function main() {
-  const opts = apiOptions(process.env);
+  const device = once(() => deviceId());
+  const opts = { ...apiOptions(process.env), deviceId: device };
   let input;
   try {
     input = JSON.parse(await readStdin());
@@ -2421,7 +4030,12 @@ async function main() {
     const out = await handle(input, {
       lookup: lookupClient(opts),
       keyed: Boolean(opts.apiKey),
-      siteUrl: opts.siteUrl
+      siteUrl: opts.siteUrl,
+      sync: syncClient(opts),
+      deviceLabel: () => {
+        const id = device();
+        return id ? deviceLabel(id) : undefined;
+      }
     });
     if (out)
       process.stdout.write(JSON.stringify(out));

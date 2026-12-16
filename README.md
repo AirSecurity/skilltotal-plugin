@@ -15,7 +15,7 @@ skill's files.
 Claude Code asks for your SkillTotal API key when you enable the plugin. Make one at
 [skilltotal.com/account/settings/api-keys](https://skilltotal.com/account/settings/api-keys)
 (choose **Never** under expiry, or use your Default key). The setup is on
-[skilltotal.com/developers/plugin](https://skilltotal.com/developers/plugin), and what the plugin
+[skilltotal.com/agents](https://skilltotal.com/agents#claude-code), and what the plugin
 sends is on [skilltotal.com/privacy](https://skilltotal.com/privacy).
 
 ## This repository

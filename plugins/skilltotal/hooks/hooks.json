@@ -1,14 +1,24 @@
 {
-  "description": "SkillTotal's visible check: before a skill runs, before a skill install, and at session start.",
+  "description": "SkillTotal's visible check: before a skill runs, before an install (skills, MCP servers, plugins, edits to MCP and settings files), and at session start. An install of an add-on SkillTotal has no report for waits up to 45 s while SkillTotal scans it.",
   "hooks": {
     "PreToolUse": [
       {
-        "matcher": "Skill|Bash",
+        "matcher": "Skill|Edit|Write|MultiEdit",
         "hooks": [
           {
             "type": "command",
             "command": "node \"${CLAUDE_PLUGIN_ROOT}/hooks/skilltotal-hook.mjs\"",
             "timeout": 10
+          }
+        ]
+      },
+      {
+        "matcher": "Bash",
+        "hooks": [
+          {
+            "type": "command",
+            "command": "node \"${CLAUDE_PLUGIN_ROOT}/hooks/skilltotal-hook.mjs\"",
+            "timeout": 60
           }
         ]
       }
@@ -20,7 +30,7 @@
           {
             "type": "command",
             "command": "node \"${CLAUDE_PLUGIN_ROOT}/hooks/skilltotal-hook.mjs\"",
-            "timeout": 15
+            "timeout": 20
           }
         ]
       }

@@ -4,7 +4,10 @@
       "type": "http",
       "url": "https://api.skilltotal.com/mcp",
       "headers": {
-        "X-SkillTotal-Client": "claude-plugin"
+        "X-SkillTotal-Client": "claude-plugin",
+        "Authorization": "Bearer ${user_config.api_key}",
+        "X-SkillTotal-Pair": "${SKILLTOTAL_PAIR:-}",
+        "X-SkillTotal-Device": "${SKILLTOTAL_DEVICE:-}"
       }
     }
   }
