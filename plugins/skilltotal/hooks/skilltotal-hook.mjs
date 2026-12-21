@@ -555,6 +555,7 @@ function trimChars(s, chars) {
 }
 // plugins/skilltotal/.claude-plugin/plugin.json
 var plugin_default = {
+  $schema: "https://agent-plugins.org/schemas/1.0.0/plugin.schema.json",
   name: "skilltotal",
   version: "0.1.0",
   description: "SkillTotal by AIR checks every skill before it runs and every install (skills, MCP servers, plugins) before it starts, and shows you the verdict. It sends a content hash, a name, a link or an MCP server's redacted connection, never files or keys.",
