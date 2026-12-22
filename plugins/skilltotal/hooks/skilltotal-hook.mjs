@@ -933,6 +933,7 @@ function deviceLabel(id, system = platform()) {
 
 // packages/agent-hook/src/hook.ts
 import { homedir as homedir6 } from "node:os";
+import { isAbsolute as isAbsolute2, relative as relative3, sep as sep3 } from "node:path";
 
 // packages/agent-hook/src/airctl.ts
 import { readFileSync as readFileSync4 } from "node:fs";
@@ -3795,17 +3796,36 @@ async function beforeSkill(input, deps) {
     return { systemMessage: line };
   }
   const candidates = [...byName?.addon ? [byName.addon] : [], ...byName?.matches ?? []].filter((a) => a.name.toLowerCase() === skill.displayName.toLowerCase());
+  const scan = scanThisCopy(dir, input.cwd ?? process.cwd(), deps.home ?? homedir6());
   if (candidates.length) {
-    const a = [...candidates].sort((x, y) => RANK[y.decision] - RANK[x.decision])[0];
+    const a = candidates.find((c) => c.verdict === "malicious") ?? [...candidates].sort((x, y) => RANK[y.decision] - RANK[x.decision])[0];
     const line = `${ICON.unknown} SkillTotal: this copy of ${name} has no report yet. ` + `A skill with the same name in ${where(a)} is ${label(a)} · ${a.reportUrl}`;
-    if (a.decision === "block") {
+    if (a.verdict === "malicious") {
       return ask(line, `SkillTotal has no report for this copy of ${name}, but a skill with the same name in ${where(a)} is ${label(a)}${findings(a)} (${a.reportUrl}). Check this copy isn't that one before running it.`);
     }
-    return { systemMessage: line };
+    return { systemMessage: `${line}
+  ${scan}` };
   }
-  const site2 = byName?.scanUrl ? new URL(byName.scanUrl).origin : null;
-  const scan = site2 ? ` Scan it by uploading its folder at ${site2}` : "";
-  return { systemMessage: `${ICON.unknown} SkillTotal: ${name} hasn't been checked yet.${scan}` };
+  return { systemMessage: `${ICON.unknown} SkillTotal: ${name} hasn't been checked yet. ${scan}` };
+}
+function scanThisCopy(dir, cwd, home) {
+  const slashed = (p) => p.split(sep3).join("/");
+  const under = (root) => {
+    const rel = relative3(root, dir);
+    return rel && !rel.startsWith("..") && !isAbsolute2(rel) ? slashed(rel) : null;
+  };
+  const inProject = under(cwd);
+  const inHome = under(home);
+  const shown = inProject ? `./${inProject}` : inHome ? `~/${inHome}` : slashed(dir);
+  return `Scan this copy: npx -y ${CLI_PACKAGE} check ${shellWord(shown) ?? '"<its folder>"'} --scan`;
+}
+var PATH_MAX = 400;
+function shellWord(path) {
+  if (path.length > PATH_MAX || /[\p{Cc}\p{Cf}\u2028\u2029\u2018-\u201f]/u.test(path))
+    return null;
+  if (!/[$`!"\\]/.test(path))
+    return `"${path}"`;
+  return /['&|<>^%]/.test(path) ? null : `'${path}'`;
 }
 function ask(line, reason) {
   return {
