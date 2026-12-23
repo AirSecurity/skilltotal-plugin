@@ -260,16 +260,6 @@ url = "${mcpUrlFor(o)}"`
   }
 ];
 var INSTALL_CLIENT_IDS = new Set(INSTALL_CLIENTS.map((c) => c.id));
-
-// packages/contracts/src/analytics.ts
-var CLIENT_HEADER = "x-skilltotal-client";
-var PLUGIN_CLIENT = "claude-plugin";
-var PLUGIN_USER_AGENT = "skilltotal-claude-plugin";
-var CLI_CLIENT = "cli";
-var CLIENT_HEADER_VALUES = {
-  [PLUGIN_CLIENT]: "claude-plugin",
-  [CLI_CLIENT]: "cli"
-};
 // packages/messages/src/en/common.json
 var common_default = {
   botCheck: {
@@ -429,54 +419,6 @@ function checkedWords() {
   return { label, bottomLine, definition };
 }
 
-// packages/contracts/src/verdict-words.ts
-var DEFAULT_WORDING = "current";
-var SAFE = {
-  label: "Safe",
-  bottomLine: "No risks found in the checks we ran.",
-  definition: "No finding counted against this add-on."
-};
-var POTENTIAL_RISK = {
-  label: "Potential risk",
-  bottomLine: "Uses capabilities that can be risky in the wrong context. Review the findings before installing.",
-  definition: "Capabilities that can be risky in specific contexts but aren't harmful on their own, like database access."
-};
-var VERDICT_WORDS = {
-  current: {
-    safe: SAFE,
-    potential_risk: POTENTIAL_RISK,
-    unsafe: {
-      label: "Unsafe",
-      bottomLine: "Shows dangerous patterns that put your agent at real risk. Don't install it as is.",
-      definition: "Dangerous patterns that expose your agent to actual risk."
-    },
-    malicious: {
-      label: "Malicious",
-      bottomLine: "Built to act as an attack vector. Do not install.",
-      definition: "Signatures of malicious intent, built to act as an attack vector."
-    }
-  },
-  cautious: {
-    safe: SAFE,
-    potential_risk: POTENTIAL_RISK,
-    unsafe: {
-      label: "Unsafe",
-      bottomLine: "Shows risky patterns that put your agent at real risk. Don't install it as is.",
-      definition: "Patterns that expose your agent to actual risk."
-    },
-    malicious: {
-      label: "Dangerous",
-      bottomLine: "The scan found behaviour with no legitimate use, such as hidden instructions or a covert data channel. Don't install it.",
-      definition: "Behaviour with no legitimate use, like hidden instructions or covert data channels."
-    }
-  }
-};
-var shownVerdict = (v) => v === "malicious" ? "unsafe" : v;
-function shownLabel(verdict, wording = DEFAULT_WORDING) {
-  return VERDICT_WORDS[wording][shownVerdict(verdict)].label;
-}
-var CHECKED_WORDS = checkedWords();
-
 // packages/contracts/src/quote.ts
 var QUOTE_MAX = 240;
 var HIDDEN = [
@@ -539,6 +481,64 @@ function escapeMarkdown(s) {
 function inlineName(input, max = 80) {
   return normalizeUntrusted(input, max).text.replaceAll("\\`", "'");
 }
+
+// packages/contracts/src/verdict-words.ts
+var DEFAULT_WORDING = "current";
+var SAFE = {
+  label: "Safe",
+  bottomLine: "No risks found in the checks we ran.",
+  definition: "No finding counted against this add-on."
+};
+var POTENTIAL_RISK = {
+  label: "Potential risk",
+  bottomLine: "Uses capabilities that can be risky in the wrong context. Review the findings before installing.",
+  definition: "Capabilities that can be risky in specific contexts but aren't harmful on their own, like database access."
+};
+var VERDICT_WORDS = {
+  current: {
+    safe: SAFE,
+    potential_risk: POTENTIAL_RISK,
+    unsafe: {
+      label: "Unsafe",
+      bottomLine: "Shows dangerous patterns that put your agent at real risk. Don't install it as is.",
+      definition: "Dangerous patterns that expose your agent to actual risk."
+    },
+    malicious: {
+      label: "Malicious",
+      bottomLine: "Built to act as an attack vector. Do not install.",
+      definition: "Signatures of malicious intent, built to act as an attack vector."
+    }
+  },
+  cautious: {
+    safe: SAFE,
+    potential_risk: POTENTIAL_RISK,
+    unsafe: {
+      label: "Unsafe",
+      bottomLine: "Shows risky patterns that put your agent at real risk. Don't install it as is.",
+      definition: "Patterns that expose your agent to actual risk."
+    },
+    malicious: {
+      label: "Dangerous",
+      bottomLine: "The scan found behaviour with no legitimate use, such as hidden instructions or a covert data channel. Don't install it.",
+      definition: "Behaviour with no legitimate use, like hidden instructions or covert data channels."
+    }
+  }
+};
+var shownVerdict = (v) => v === "malicious" ? "unsafe" : v;
+function shownLabel(verdict, wording = DEFAULT_WORDING) {
+  return VERDICT_WORDS[wording][shownVerdict(verdict)].label;
+}
+var CHECKED_WORDS = checkedWords();
+
+// packages/contracts/src/analytics.ts
+var CLIENT_HEADER = "x-skilltotal-client";
+var PLUGIN_CLIENT = "claude-plugin";
+var PLUGIN_USER_AGENT = "skilltotal-claude-plugin";
+var CLI_CLIENT = "cli";
+var CLIENT_HEADER_VALUES = {
+  [PLUGIN_CLIENT]: "claude-plugin",
+  [CLI_CLIENT]: "cli"
+};
 
 // packages/contracts/src/strings.ts
 function trimEndChars(s, chars) {
@@ -3633,6 +3633,12 @@ var all = (r) => [...r.addon ? [r.addon] : [], ...r.addons ?? []];
 var scanHint = (r) => r.scanUrl ? ` Scan it: ${r.scanUrl}` : "";
 var notChecked = (body) => ({ decision: "unknown", body, bad: [], tally: UNCHECKED });
 var scanning = (r) => r?.missScan?.status === "queued" || r?.missScan?.status === "running";
+function unseen(r) {
+  const n = r.repo?.counts.leftOut;
+  if (n)
+    return `${n} add-on${n === 1 ? "" : "s"} not scanned yet`;
+  return !r.repo && r.decision === "unknown" ? "not every add-on is scanned" : null;
+}
 function missed(what, r) {
   if (r && scanning(r))
     return notChecked(`${what} has no report yet. Scanning it now (free)…`);
@@ -3649,6 +3655,7 @@ var intoRepo = (url) => /^https:\/\/github\.com\/[^/]+\/[^/]+\/(tree|blob)\//.te
 var badName = (a) => `${nm(a.name)} (${label(a)}${findings(a)}, ${a.reportUrl})`;
 var flaggedLines = (bad) => bad.map((a) => `
    ${a.decision === "block" ? "✗" : "⚠"} ${label(a)} · ${nm(a.name)}${findings(a)} · ${a.reportUrl}`).join("");
+var PARTLY = { rank: "partly", word: "Partly scanned" };
 var worstTally = (found) => {
   const sorted = [...found].sort((x, y) => RANK[y.decision] - RANK[x.decision]);
   return sorted[0] ? tallyOfAddon(sorted[0]) : UNCHECKED;
@@ -3658,10 +3665,11 @@ function picked(t, r) {
   if (!t.skills.length)
     return skills;
   const want = new Set(t.skills.map((s) => s.toLowerCase()));
-  return skills.filter((a) => {
-    const folder = a.source.kind === "github" ? a.source.path.split("/").pop() : undefined;
-    return want.has(a.name.toLowerCase()) || (folder ? want.has(folder.toLowerCase()) : false);
-  });
+  return skills.filter((a) => [...want].some((s) => named(a, s)));
+}
+function named(a, want) {
+  const folder = a.source.kind === "github" ? a.source.path.split("/").pop() : undefined;
+  return a.name.toLowerCase() === want || folder?.toLowerCase() === want;
 }
 function skillCheck(t) {
   const what = nm(t.skills.length ? `${t.skills.join(", ")} from ${t.shown}` : t.shown);
@@ -3673,17 +3681,29 @@ function skillCheck(t) {
       const found = r ? picked(t, r) : [];
       if (!r || !found.length)
         return missed(what, r);
-      return several(what, found, r, worst(found.map((a) => a.decision)));
+      const all2 = t.skills.every((s) => found.some((a) => named(a, s.toLowerCase())));
+      const left = !t.skills.length ? unseen(r) : all2 ? null : unseen(r) ?? "not every skill named is checked";
+      return several(what, found, r, worst(found.map((a) => a.decision)), left);
     }
   };
 }
-function several(what, found, r, decision) {
+function several(what, found, r, decision, left = unseen(r)) {
+  if (left && decision === "allow") {
+    const link2 = r.repo?.reportUrl ?? found[0]?.reportUrl;
+    return {
+      decision: "unknown",
+      body: `Partly scanned · ${what} · ${tallyOfLine(found)}, ${left} · ${link2}`,
+      bad: [],
+      tally: PARTLY
+    };
+  }
+  const more = left ? ` · ${left}` : "";
   const bad = found.filter((a) => a.decision === "block" || a.decision === "review");
   if (found.length === 1) {
     const a = found[0];
     return {
       decision,
-      body: `${label(a)} · ${nm(a.name)}${findings(a)} · ${a.reportUrl}`,
+      body: `${label(a)} · ${nm(a.name)}${findings(a)} · ${a.reportUrl}${more}`,
       bad: bad.map(badName),
       tally: tallyOfAddon(a)
     };
@@ -3692,7 +3712,7 @@ function several(what, found, r, decision) {
   const link = r.repo?.reportUrl ?? found[0]?.reportUrl;
   return {
     decision,
-    body: `${what} · ${tally} · ${link}${flaggedLines(bad)}`,
+    body: `${what} · ${tally} · ${link}${more}${flaggedLines(bad)}`,
     bad: bad.map(badName),
     tally: worstTally(found)
   };
@@ -3771,13 +3791,14 @@ function judgePlugin(name, r) {
   let decision = judge ? judge.decision : "unknown";
   let word = judge ? label(judge) : "Not scanned";
   let tally = judge ? tallyOfAddon(judge) : parts.length ? { rank: "not_scanned", word } : UNCHECKED;
-  if (decision === "allow" && unscanned) {
+  const left = unseen(r);
+  if (decision === "allow" && (unscanned || left) || judge?.verdict === "safe" && decision === "unknown") {
     decision = "unknown";
-    word = "Partly scanned";
-    tally = { rank: "partly", word };
+    word = PARTLY.word;
+    tally = PARTLY;
   }
   const n = parts.length;
-  const detail = risky.length ? ` · ${risky.length} of ${n} part${n === 1 ? "" : "s"} risky` : unscanned ? ` · ${unscanned} of ${n} part${n === 1 ? "" : "s"} not scanned` : "";
+  const detail = risky.length ? ` · ${risky.length} of ${n} part${n === 1 ? "" : "s"} risky` : unscanned ? ` · ${unscanned} of ${n} part${n === 1 ? "" : "s"} not scanned` : left && r.repo ? ` · ${left}` : "";
   const link = plugin?.reportUrl ?? r.repo?.reportUrl ?? found[0].reportUrl;
   const flagged = decision === "block" || decision === "review";
   return {
@@ -4129,19 +4150,19 @@ ${line}`, line);
   const decision = worst(judged.map((j) => j.decision));
   const systemMessage = [...scanningLine ? [scanningLine] : [], ...judged.map(lineOf)].join(`
 `);
-  const named = judged.flatMap((j) => j.bad).join("; ");
+  const named2 = judged.flatMap((j) => j.bad).join("; ");
   if (decision === "block") {
     return {
       systemMessage,
       hookSpecificOutput: {
         hookEventName: "PreToolUse",
         permissionDecision: "deny",
-        permissionDecisionReason: `SkillTotal blocked this install: ${named}. Don't retry it or install it another way. Tell the user what SkillTotal found and give them the report link.`
+        permissionDecisionReason: `SkillTotal blocked this install: ${named2}. Don't retry it or install it another way. Tell the user what SkillTotal found and give them the report link.`
       }
     };
   }
   if (decision === "review")
-    return ask(systemMessage, [`SkillTotal flagged ${named}. Review before installing.`, ...unread].join(`
+    return ask(systemMessage, [`SkillTotal flagged ${named2}. Review before installing.`, ...unread].join(`
 `));
   if (unread.length)
     return ask(systemMessage, `${systemMessage}
@@ -4338,21 +4359,21 @@ function placeOf(url) {
   return { owner: m[1], repo: m[2].replace(/\.git$/, ""), ...path ? { path } : {} };
 }
 function inventory(cwd, skills, deps) {
-  const named = (name) => inlineName(name, 200).replace(/^[/~\\]+/, "") || "unnamed";
+  const named2 = (name) => inlineName(name, 200).replace(/^[/~\\]+/, "") || "unnamed";
   const items = [
     ...skills.map((s) => ({
       type: "skill",
-      name: named(s.displayName),
+      name: named2(s.displayName),
       ...s.hash ? { hash: s.hash } : {}
     })),
     ...configuredServers(cwd, deps.home, deps.env).map((s) => ({
       type: "mcp",
-      name: named(s.name)
+      name: named2(s.name)
     })),
     ...enabledInstalledPlugins(cwd, deps.home, deps.env).map((p) => {
       const where2 = pluginWhere(p.plugin, p.marketplace, deps.home ?? homedir7(), deps.env ?? process.env);
       const place = "url" in where2 ? placeOf(where2.url) : undefined;
-      return { type: "plugin", name: named(p.plugin), ...place ? { place } : {} };
+      return { type: "plugin", name: named2(p.plugin), ...place ? { place } : {} };
     })
   ];
   const fits = (i) => !/^([A-Za-z]:[\\/]|\\\\)/.test(i.name) && !i.name.includes("/..");
