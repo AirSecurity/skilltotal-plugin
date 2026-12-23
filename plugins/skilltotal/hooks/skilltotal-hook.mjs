@@ -124,6 +124,7 @@ var INSTALL_CLIENTS = [
       const ask = agentVerify(o);
       return pair ? `SKILLTOTAL_PAIR=${pair} claude "${ask}"` : `claude "${ask}"`;
     },
+    promptLink: (o) => `claude-cli://open?q=${encodeURIComponent(agentPrompt("Claude Code")(o))}`,
     agentPrompt: agentPrompt("Claude Code")
   },
   {
