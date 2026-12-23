@@ -1,5 +1,5 @@
 // packages/agent-hook/src/cli.ts
-import { homedir as homedir7 } from "node:os";
+import { homedir as homedir8 } from "node:os";
 
 // packages/contracts/src/scannable.ts
 var LAUNCH_SCAN_TYPES = ["skill", "mcp", "plugin"];
@@ -935,7 +935,7 @@ function deviceLabel(id, system = platform()) {
 }
 
 // packages/agent-hook/src/hook.ts
-import { homedir as homedir6 } from "node:os";
+import { homedir as homedir7 } from "node:os";
 import { isAbsolute as isAbsolute2, relative as relative3, sep as sep3 } from "node:path";
 
 // packages/agent-hook/src/airctl.ts
@@ -1993,8 +1993,72 @@ var OWNER = /^[A-Za-z0-9](?:[A-Za-z0-9-]{0,38})$/;
 var REPO = /^[A-Za-z0-9._-]{1,100}$/;
 var SKILL = /^[^\s"'`\\/\p{Cc}](?:[^"'`\\/\p{Cc}]{0,126}[^\s"'`\\/\p{Cc}])?$/u;
 var CODELOAD_FORMATS = new Set(["zip", "tar.gz", "legacy.zip", "legacy.tar.gz"]);
+function looksLikeUrl(s) {
+  return /^https?:\/\//i.test(s) || /^[\w.-]+\.[a-z]{2,}(\/|$)/i.test(s);
+}
 function gistFileSlug(name) {
   return trimChars(name.toLowerCase().replace(/[^a-z0-9_-]+/g, "-"), "-");
+}
+var isBlank = (c) => c === 32 || c === 9;
+var isLineEnd = (c) => c === 10 || c === 13 || c === 8232 || c === 8233;
+function afterLastLineEnd(s) {
+  for (let i = s.length - 1;i >= 0; i--)
+    if (isLineEnd(s.charCodeAt(i)))
+      return i + 1;
+  return 0;
+}
+function skipBlanks(s, i) {
+  let j = i;
+  while (j < s.length && isBlank(s.charCodeAt(j)))
+    j++;
+  return j;
+}
+var isVersionChar = (c) => c >= 97 && c <= 122 || c >= 65 && c <= 90 || c >= 48 && c <= 57 || c === 95 || c === 46 || c === 94 || c === 126 || c === 45;
+function skillsAddLine(s) {
+  let i;
+  if (s.startsWith("npx"))
+    i = 3;
+  else if (s.startsWith("bunx"))
+    i = 4;
+  else if (s.startsWith("pnpm")) {
+    const j2 = skipBlanks(s, 4);
+    if (j2 === 4 || !s.startsWith("dlx", j2))
+      return null;
+    i = j2 + 3;
+  } else
+    return null;
+  const blanks = skipBlanks(s, i);
+  if (blanks > i && s.startsWith("-y", blanks))
+    i = blanks + 2;
+  else if (blanks > i && s.startsWith("--yes", blanks))
+    i = blanks + 5;
+  let j = skipBlanks(s, i);
+  if (j === i || !s.startsWith("skills", j))
+    return null;
+  i = j + 6;
+  if (s.charCodeAt(i) === 64 && isVersionChar(s.charCodeAt(i + 1))) {
+    i += 2;
+    while (i < s.length && isVersionChar(s.charCodeAt(i)))
+      i++;
+  }
+  j = skipBlanks(s, i);
+  if (j === i || !s.startsWith("add", j))
+    return null;
+  i = j + 3;
+  if (i === s.length)
+    return { args: undefined };
+  j = skipBlanks(s, i);
+  if (j === i || afterLastLineEnd(s) > j)
+    return null;
+  return { args: s.slice(j) };
+}
+function segments(pathname) {
+  try {
+    const parts = pathname.split("/").filter(Boolean).map(decodeURIComponent);
+    return parts.some((p) => p === "." || p === ".." || /\p{Cc}/u.test(p)) ? null : parts;
+  } catch {
+    return null;
+  }
 }
 var githubHost = (parts) => githubPath(parts);
 var HOSTS = new Map([
@@ -2098,6 +2162,8 @@ function contentsApi(parts, url) {
   return at(owner, repo, [ref2 || "HEAD", ...path], "blob");
 }
 function skillsSh([owner, repo, skill, ...rest]) {
+  if (owner === "site" || owner === "p")
+    return unsupported();
   if (rest.length)
     return null;
   const target = repoTarget(owner, repo);
@@ -2105,6 +2171,29 @@ function skillsSh([owner, repo, skill, ...rest]) {
     return target;
   return SKILL.test(skill) ? { ...target, skill } : null;
 }
+function websiteHost(source) {
+  const s = source.trim();
+  const command = skillsAddLine(s);
+  if (command) {
+    const site = (command.args ?? "").split(/\s+/).map((w) => websiteHost(unquote(w)));
+    return site.find((h) => h !== null) ?? null;
+  }
+  if (!looksLikeUrl(s))
+    return null;
+  let url;
+  try {
+    url = new URL(/^https?:\/\//i.test(s) ? s : `https://${s}`);
+  } catch {
+    return null;
+  }
+  const host = bareHost(url.hostname);
+  if (host === "skills.sh" || host === "www.skills.sh") {
+    const [site, named] = segments(url.pathname) ?? [];
+    return site === "site" && named && looksLikeUrl(named) ? websiteHost(named) : null;
+  }
+  return !host || HOSTS.has(host) || COMING_SOON_HOSTS.has(host) ? null : host;
+}
+var bareHost = (host) => host.toLowerCase().replace(/\.$/, "");
 function gistPage(parts, url) {
   const anchor = /^#file-([a-z0-9_-]{1,255})$/i.exec(url.hash)?.[1]?.toLowerCase();
   if (parts[2] === "raw")
@@ -2147,6 +2236,7 @@ function gistRaw(user, id, rest) {
     ...slug ? { file: slug } : {}
   };
 }
+var unquote = (s) => s.replace(/^(["'])(.*)\1$/, "$2");
 function targetPath(path, kind) {
   if (kind !== "blob")
     return path;
@@ -2401,16 +2491,16 @@ function isSafeUploadPath(p, limits) {
     return false;
   if (CONTROL_CHARACTER.test(p) && !isFinderIconPath(p))
     return false;
-  const segments = p.split("/");
-  if (segments.length > limits.maxPathDepth)
+  const segments2 = p.split("/");
+  if (segments2.length > limits.maxPathDepth)
     return false;
-  const last = segments.length - 1;
-  return segments.every((s, i) => s !== "" && s !== "." && s !== ".." && !isWindowsDeviceName(s) && !hasShortNameTilde(s) && (!endsWithDotOrSpace(s) || i === last && s.startsWith("._")));
+  const last = segments2.length - 1;
+  return segments2.every((s, i) => s !== "" && s !== "." && s !== ".." && !isWindowsDeviceName(s) && !hasShortNameTilde(s) && (!endsWithDotOrSpace(s) || i === last && s.startsWith("._")));
 }
 function isJunkPath(p) {
-  const segments = p.toLowerCase().split("/");
-  const base = segments[segments.length - 1] ?? "";
-  return segments.includes("__macosx") || segments.includes(".git") || base === ".ds_store" || base === "thumbs.db" || isFinderIcon(base) || base.startsWith("._");
+  const segments2 = p.toLowerCase().split("/");
+  const base = segments2[segments2.length - 1] ?? "";
+  return segments2.includes("__macosx") || segments2.includes(".git") || base === ".ds_store" || base === "thumbs.db" || isFinderIcon(base) || base.startsWith("._");
 }
 var STRUCTURAL_ROOTS = new Set(["skills", "agents", "commands", "hooks", "plugins", "rules"]);
 function stripCommonRoot(files, skipped = [], links = []) {
@@ -2813,7 +2903,7 @@ function words(line) {
     out.push(cur);
   return out;
 }
-function segments(line) {
+function segments2(line) {
   const out = [];
   let cur = "";
   let quote = null;
@@ -2845,7 +2935,7 @@ function segments(line) {
   return out;
 }
 function commands(line) {
-  return segments(line).map((c) => {
+  return segments2(line).map((c) => {
     const w = words(c.trim());
     let i = 0;
     if (w[0] === "env")
@@ -2868,8 +2958,35 @@ function githubSource(src) {
   return { url: `https://github.com/${m[1]}/${m[2]}`, ...m[3] ? { skill: m[3] } : {} };
 }
 var SKILL_FLAGS = new Set(["--skill", "-s"]);
-var VALUE_FLAGS = new Set([...SKILL_FLAGS, "--agent", "-a"]);
-function skillsAdd(args) {
+var VALUE_FLAGS = new Set([...SKILL_FLAGS, "--agent", "-a", "--exclude", "--subagent"]);
+var ONE_VALUE_FLAGS = new Set(["--rename", "--metadata"]);
+var isLocal = (src) => /^(?:\.{1,2}$|\.{0,2}[\\/]|~|[A-Za-z]:[\\/])/.test(src) || src.includes("$");
+var isSource = (w) => w.includes("/") || websiteHost(w) !== null;
+function githubFolder(src) {
+  const m = /^([\w-]+)\/([\w.-]+)\/([\w./-]+?)\/?$/.exec(src);
+  if (!m || m[3].split("/").includes(".."))
+    return null;
+  return { url: `https://github.com/${m[1]}/${m[2]}/tree/HEAD/${m[3]}` };
+}
+function publicHost(host) {
+  if (!host?.includes(".") || /\.(?:local|localhost|internal|intranet|lan|corp|home|test)$/.test(host))
+    return null;
+  return /^(?:0|10|127|169\.254|192\.168|172\.(?:1[6-9]|2\d|3[01]))\./.test(host) ? null : host;
+}
+function elsewhere(src) {
+  if (isLocal(src) || !/^[\w@.:/?#=&%+~-]+$/.test(src))
+    return null;
+  const host = websiteHost(src);
+  return {
+    kind: "elsewhere",
+    host: publicHost(host),
+    shown: host ?? src.replace(/^[a-z+]+:\/\/(?:[^/@]*@)?/i, "")
+  };
+}
+var isMore = (w) => w !== undefined && !w.startsWith("-") && !isSource(w);
+var withoutRedirects = (w) => w.filter((x, i) => !/^\d*[<>]/.test(x) && !/^\d*(?:>{1,2}|<)$/.test(w[i - 1] ?? ""));
+function skillsAdd(words2) {
+  const args = withoutRedirects(words2);
   const skills = [];
   const sources = [];
   for (let i = 0;i < args.length; i++) {
@@ -2880,21 +2997,35 @@ function skillsAdd(args) {
       const v = eq > 0 ? a.slice(eq + 1) : args[++i];
       if (v)
         skills.push(...v.split(",").filter(Boolean));
+      while (eq < 0 && i + 1 < args.length && isMore(args[i + 1]))
+        skills.push(args[++i]);
     } else if (VALUE_FLAGS.has(flag)) {
       if (eq < 0)
         i++;
+      while (eq < 0 && i + 1 < args.length && isMore(args[i + 1]))
+        i++;
+    } else if (ONE_VALUE_FLAGS.has(flag)) {
+      if (eq < 0)
+        i++;
+    } else if (flag === "--list" || flag === "-l") {
+      return [];
     } else if (!a.startsWith("-"))
       sources.push(a);
   }
   const out = [];
   for (const src of sources) {
-    const g = githubSource(src);
-    if (!g)
+    const g = githubSource(src) ?? githubFolder(src);
+    if (!g) {
+      const other = src === sources[0] || isSource(src) ? elsewhere(src) : null;
+      if (other)
+        out.push(other);
       continue;
+    }
     out.push({ kind: "skill", url: g.url, skills: g.skill ? [g.skill, ...skills] : skills, shown: src });
   }
   return out;
 }
+var SKILLS_COMMANDS = new Set(["add", "a", "install", "i", "use"]);
 function afterSkillsAdd(w) {
   let i = 0;
   const first = w[0] ?? "";
@@ -2908,7 +3039,7 @@ function afterSkillsAdd(w) {
     i++;
   if (!/^skills(@[\w.-]+)?$/.test(w[i] ?? ""))
     return null;
-  if (!["add", "install", "i"].includes(w[i + 1] ?? ""))
+  if (!SKILLS_COMMANDS.has(w[i + 1] ?? ""))
     return null;
   return w.slice(i + 2);
 }
@@ -2920,7 +3051,10 @@ function gitClone(w) {
   if (!src || !dest || !/(^|\/)(skills|\.claude)(\/|$)/.test(dest))
     return [];
   const g = githubSource(src);
-  return g ? [{ kind: "skill", url: g.url, skills: [], shown: src }] : [];
+  if (g)
+    return [{ kind: "skill", url: g.url, skills: [], shown: src }];
+  const other = elsewhere(src);
+  return other ? [other] : [];
 }
 var CLI_PACKAGES = {
   "@anthropic-ai/claude-code": "claude",
@@ -3575,6 +3709,35 @@ function tallyOfLine(found) {
     return g?.[0] ? [`${g.length} ${wordOf(g[0])}`] : [];
   }).join(", ");
 }
+function badSite(r, host) {
+  if (r?.decision !== "block")
+    return null;
+  const hit = r.checks?.knownBad[0];
+  const why = hit?.family ?? hit?.what;
+  return {
+    word: shownLabel("malicious"),
+    why: `${nm(host)} is a known malicious site${why ? `: ${inlineName(why, 120)}` : ""}`
+  };
+}
+function elsewhereCheck(t) {
+  const what = `skills from ${nm(t.shown)}`;
+  return {
+    query: t.host ? { site: { host: t.host } } : null,
+    asks: true,
+    what,
+    judge: (r) => {
+      const bad = badSite(r, t.shown);
+      if (!bad)
+        return notChecked(`${what} aren't checked: they aren't on GitHub, so SkillTotal can't read them. Don't treat them as safe.`);
+      return {
+        decision: "block",
+        body: `${bad.word} · ${what} · ${bad.why}`,
+        bad: [`${what} (${bad.word}: ${bad.why})`],
+        tally: { rank: "unsafe", word: bad.word }
+      };
+    }
+  };
+}
 function marketplaceCheck(url, shown) {
   const what = `the ${nm(shown)} marketplace`;
   if (!url)
@@ -3727,6 +3890,8 @@ function checksFor(targets, ctx) {
     switch (t.kind) {
       case "skill":
         return [skillCheck(t)];
+      case "elsewhere":
+        return [elsewhereCheck(t)];
       case "mcp":
         return [mcpCheck(t.name, t.entry)];
       case "mcp-desktop":
@@ -3739,6 +3904,47 @@ function checksFor(targets, ctx) {
         return [];
     }
   });
+}
+
+// packages/agent-hook/src/skill-locks.ts
+import { readFileSync as readFileSync7, statSync as statSync2 } from "node:fs";
+import { homedir as homedir6 } from "node:os";
+import { basename as basename3, dirname as dirname3, join as join7 } from "node:path";
+var LOCK_MAX_BYTES = 5 * 1024 * 1024;
+function entriesOf(path) {
+  try {
+    if (statSync2(path).size > LOCK_MAX_BYTES)
+      return {};
+    const skills = JSON.parse(readFileSync7(path, "utf8"))?.skills;
+    return skills && typeof skills === "object" ? skills : {};
+  } catch {
+    return {};
+  }
+}
+function lockPaths(cwd, home, env) {
+  const paths = [];
+  for (let d = cwd;; d = dirname3(d)) {
+    paths.push(join7(d, "skills-lock.json"));
+    if (dirname3(d) === d)
+      break;
+  }
+  if (env.XDG_STATE_HOME)
+    paths.push(join7(env.XDG_STATE_HOME, "skills", ".skill-lock.json"));
+  paths.push(join7(home, ".agents", ".skill-lock.json"));
+  return paths;
+}
+function skillSites(cwd, home = homedir6(), env = process.env) {
+  const locks = lockPaths(cwd, home, env).map(entriesOf);
+  return (dir) => {
+    const name = basename3(dir);
+    const e = locks.find((l) => Object.hasOwn(l, name))?.[name];
+    for (const s of [e?.sourceUrl, e?.source]) {
+      const host = typeof s === "string" ? publicHost(websiteHost(s)) : null;
+      if (host)
+        return host;
+    }
+    return null;
+  };
 }
 
 // packages/agent-hook/src/hook.ts
@@ -3775,9 +3981,11 @@ async function beforeSkill(input, deps) {
   if (!dir)
     return null;
   const skill = localSkill(called, dir);
+  const host = skillSites(input.cwd ?? process.cwd(), deps.home, deps.env)(skill.dir);
   const items = [
     ...skill.hash ? [{ hash: skill.hash }] : [],
-    { name: skill.displayName, type: "skill" }
+    { name: skill.displayName, type: "skill" },
+    ...host ? [{ site: { host } }] : []
   ];
   let results;
   try {
@@ -3789,7 +3997,12 @@ async function beforeSkill(input, deps) {
     return { systemMessage: `? SkillTotal couldn't check ${name} (${errorText(e)}); running it unchecked.` };
   }
   const exact = skill.hash ? results[0] : undefined;
-  const byName = results[results.length - 1];
+  const byName = results[skill.hash ? 1 : 0];
+  const bad = host ? badSite(results[items.length - 1] ?? null, host) : null;
+  if (bad) {
+    const line = `${ICON.block} SkillTotal: ${bad.word} · ${name} · installed from a website: ${bad.why}`;
+    return ask(line, `${line}. Don't run it without the user's say. Tell them what SkillTotal found: the skill should be removed and this computer checked for malware.`);
+  }
   if (exact?.addon) {
     const a = exact.addon;
     const line = `${ICON[a.decision]} SkillTotal: ${label(a)} · ${name} · this exact version${findings(a)} · ${a.reportUrl}`;
@@ -3799,7 +4012,7 @@ async function beforeSkill(input, deps) {
     return { systemMessage: line };
   }
   const candidates = [...byName?.addon ? [byName.addon] : [], ...byName?.matches ?? []].filter((a) => a.name.toLowerCase() === skill.displayName.toLowerCase());
-  const scan = scanThisCopy(dir, input.cwd ?? process.cwd(), deps.home ?? homedir6());
+  const scan = scanThisCopy(dir, input.cwd ?? process.cwd(), deps.home ?? homedir7());
   if (candidates.length) {
     const a = candidates.find((c) => c.verdict === "malicious") ?? [...candidates].sort((x, y) => RANK[y.decision] - RANK[x.decision])[0];
     const line = `${ICON.unknown} SkillTotal: this copy of ${name} has no report yet. ` + `A skill with the same name in ${where(a)} is ${label(a)} · ${a.reportUrl}`;
@@ -3862,20 +4075,29 @@ async function waitForMiss(query, first, deps) {
   }
   return r;
 }
+var ASK_FIRST = "Ask the user before installing: only they can say whether they trust where this comes from.";
 async function runChecks(checks, input, deps, what) {
   if (!checks.length)
     return null;
   const limit = keyed(deps) ? LOOKUP_MAX : ANONYMOUS_BATCH_MAX;
   const sent = checks.filter((c) => c.query !== null).slice(0, limit);
   let results = [];
+  const unread = checks.filter((c) => c.asks).map((c) => lineOf(c.judge(null)));
   if (sent.length) {
     try {
       results = (await deps.lookup(sent.map((c) => c.query))).results;
     } catch (e) {
       const why = cantCheck(e, deps);
       if (why) {
-        const line = `? SkillTotal couldn't check ${what}. ${why}`;
+        const line = [`? SkillTotal couldn't check ${what}. ${why}`, ...unread].join(`
+`);
         return ask(line, `${line} Install it unchecked?`);
+      }
+      if (unread.length) {
+        const line = [`? SkillTotal couldn't check ${what} (${errorText(e)}).`, ...unread].join(`
+`);
+        return ask(line, `${line}
+${ASK_FIRST}`);
       }
       return { systemMessage: `? SkillTotal couldn't check ${what} (${errorText(e)}); it runs unchecked.` };
     }
@@ -3919,7 +4141,11 @@ ${line}`, line);
     };
   }
   if (decision === "review")
-    return ask(systemMessage, `SkillTotal flagged ${named}. Review before installing.`);
+    return ask(systemMessage, [`SkillTotal flagged ${named}. Review before installing.`, ...unread].join(`
+`));
+  if (unread.length)
+    return ask(systemMessage, `${systemMessage}
+${ASK_FIRST}`);
   if (input.permission_mode === "default")
     return ask(systemMessage, systemMessage);
   return { systemMessage };
@@ -3997,6 +4223,33 @@ function skillItem(s) {
     }
   };
 }
+function siteItems(skills, cwd, deps) {
+  const from = new Map;
+  if (!skills.length)
+    return [];
+  const siteOf2 = skillSites(cwd, deps.home, deps.env);
+  for (const s of skills) {
+    const host = siteOf2(s.dir);
+    if (host)
+      from.set(host, [...from.get(host) ?? [], s.name]);
+  }
+  return [...from].slice(0, CATCH_UP_MAX).map(([host, names]) => ({
+    kind: "site",
+    check: {
+      query: { site: { host } },
+      judge: (r) => {
+        const bad = badSite(r, host);
+        const more = names.length > 3 ? ` and ${names.length - 3} more` : "";
+        return bad ? {
+          decision: "block",
+          body: `${bad.word} · ${names.slice(0, 3).map(nm).join(", ")}${more} · installed from a website: ${bad.why}. Remove it and check this computer for malware.`,
+          bad: [],
+          tally: { rank: "unsafe", word: bad.word }
+        } : { decision: "unknown", body: "", bad: [], tally: UNCHECKED };
+      }
+    }
+  }));
+}
 var plural = (n, one, many) => `${n} ${n === 1 ? one : many}`;
 function countsOf(items) {
   const n = (k) => items.filter((i) => i.kind === k).length;
@@ -4049,16 +4302,17 @@ Don't run these or use them without telling the user what SkillTotal found.`
   };
 }
 var ON_LINE = "SkillTotal is on: each skill is checked before it runs, and installs (skills, MCP servers, plugins) before they start.";
-async function anonymousStart(skills, extras, deps) {
-  const home = deps.home ?? homedir6();
+async function anonymousStart(skills, extras, sites, deps) {
+  const home = deps.home ?? homedir7();
   const seen = readSeen(home);
   const fresh = seen ? extras.filter((i) => i.seenAs && !seen.has(i.seenAs) && i.check.query !== null).slice(0, ANONYMOUS_BATCH_MAX) : [];
   const first = skills.find((s) => s.hash !== null);
   const probe = first?.hash ? { hash: first.hash } : { name: first?.displayName ?? "skilltotal", type: "skill" };
   let shown = [];
   try {
-    if (fresh.length)
-      shown = (await catchUp(fresh, seen, deps, ANONYMOUS_BATCH_MAX)).shown;
+    const asked = [...sites, ...fresh].slice(0, ANONYMOUS_BATCH_MAX);
+    if (asked.length)
+      shown = (await catchUp(asked, seen, deps, ANONYMOUS_BATCH_MAX)).shown;
     else
       await deps.lookup([probe]);
   } catch (e) {
@@ -4069,7 +4323,8 @@ async function anonymousStart(skills, extras, deps) {
       systemMessage: `? SkillTotal can't be reached (${errorText(e)}); skills and installs run unchecked.`
     };
   }
-  const checked = new Set(fresh.map((i) => i.seenAs));
+  const room = Math.max(0, ANONYMOUS_BATCH_MAX - sites.length);
+  const checked = new Set(fresh.slice(0, room).map((i) => i.seenAs));
   const all2 = extras.flatMap((i) => i.seenAs && (!seen || seen.has(i.seenAs) || checked.has(i.seenAs)) ? [i.seenAs] : []);
   writeSeen(all2, home);
   const tally = skills.length ? ` Set an API key (/plugin configure skilltotal) to also check your ${skills.length} installed skill${skills.length === 1 ? "" : "s"} now.` : "";
@@ -4095,7 +4350,7 @@ function inventory(cwd, skills, deps) {
       name: named(s.name)
     })),
     ...enabledInstalledPlugins(cwd, deps.home, deps.env).map((p) => {
-      const where2 = pluginWhere(p.plugin, p.marketplace, deps.home ?? homedir6(), deps.env ?? process.env);
+      const where2 = pluginWhere(p.plugin, p.marketplace, deps.home ?? homedir7(), deps.env ?? process.env);
       const place = "url" in where2 ? placeOf(where2.url) : undefined;
       return { type: "plugin", name: named(p.plugin), ...place ? { place } : {} };
     })
@@ -4119,17 +4374,18 @@ async function sessionStart(input, deps, device) {
   const cwd = input.cwd ?? process.cwd();
   const skills = installedSkills(cwd, deps.home, deps.env);
   const extras = installedExtras(cwd, deps);
-  const out = await checkAtStart(skills, extras, deps);
+  const out = await checkAtStart(cwd, skills, extras, deps);
   await syncList(cwd, skills, deps, device());
   return out;
 }
-async function checkAtStart(skills, extras, deps) {
+async function checkAtStart(cwd, skills, extras, deps) {
+  const sites = siteItems(skills, cwd, deps);
   if (!keyed(deps))
-    return anonymousStart(skills, extras, deps);
-  const items = [...skills.map(skillItem), ...extras];
+    return anonymousStart(skills, extras, sites, deps);
+  const items = [...skills.map(skillItem), ...extras, ...sites];
   if (!items.length)
     return null;
-  const home = deps.home ?? homedir6();
+  const home = deps.home ?? homedir7();
   const seen = readSeen(home);
   let out;
   try {
@@ -4142,7 +4398,7 @@ async function checkAtStart(skills, extras, deps) {
     return { systemMessage: `? SkillTotal couldn't check ${what} (${errorText(e)}).` };
   }
   writeSeen(extras.flatMap((i) => i.seenAs ? [i.seenAs] : []), home);
-  const tally = tallyLine(out.judged.map((j) => j.tally));
+  const tally = tallyLine(out.judged.filter((_, i) => items[i]?.kind !== "site").map((j) => j.tally));
   return catchUpOutput(`SkillTotal checked ${countsOf(items)}: ${tally.join(", ")}`, out.shown);
 }
 var PROMPT_RANK = {
@@ -4255,7 +4511,7 @@ async function main() {
   const device = once(() => deviceId());
   const base = apiOptions(process.env);
   const keys = deviceKeys({
-    home: homedir7(),
+    home: homedir8(),
     deviceId: device,
     configured: Boolean(base.apiKey),
     baseUrl: base.baseUrl,

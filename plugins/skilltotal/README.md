@@ -6,6 +6,7 @@ A Claude Code plugin that shows SkillTotal's verdict at the moments that matter,
 |---|---|---|
 | Before a skill runs | `✓ SkillTotal: Safe · pdf-tools · this exact version · <report>` | Unsafe or Potential risk asks first. A copy with no report that shares its name with a blocked skill asks first. |
 | Before `npx skills add …` (or a `git clone` into `skills/` or `.claude/`) | `✗ SkillTotal: Unsafe · env-doctor · found: … · <report>` | Unsafe is denied, Potential risk asks. In the default permission mode the verdict is shown in the approval prompt. |
+| Before a skill from anywhere but GitHub (`npx skills add https://docs.example.com`, GitLab) | `? SkillTotal: skills from docs.example.com aren't checked: they aren't on GitHub, so SkillTotal can't read them. Don't treat them as safe.` | Asks first, in every permission mode. A site SkillTotal knows as malicious is denied, and a skill that already came from one asks before it runs. |
 | Before `claude mcp add …` (also `add-json`, `add-from-claude-desktop`, and `codex`/`gemini mcp add`) | `? SkillTotal: postgres (MCP server) is Not scanned: public scans don't read MCP servers yet. Don't treat it as safe.` | A server matching SkillTotal's known-malicious checks is denied. A key typed into its config asks. |
 | Before `claude plugin install …` or `claude plugin marketplace add …` | `⚠ SkillTotal: Potential risk · foo (plugin) · 1 of 4 parts risky · <report>` | As for skills; a plugin whose parts aren't all scanned reads Partly scanned. |
 | Before Claude edits `.mcp.json`, `.claude/settings*.json`, `~/.claude.json` or `~/.claude/settings.json` | one line per MCP server or hook the edit adds or changes | As for `claude mcp add`; a hook is Not scanned unless it matches a known-malicious command, which is denied. |
@@ -13,7 +14,7 @@ A Claude Code plugin that shows SkillTotal's verdict at the moments that matter,
 
 Verdicts read as they do on skilltotal.com: a skill the scan found built to attack is shown as Unsafe, as on its report page.
 
-Safe and "not checked yet" never approve anything: Claude Code's own permissions still decide. If SkillTotal can't be reached, the tool runs and the line says it wasn't checked.
+Safe and "not checked yet" never approve anything: Claude Code's own permissions still decide. If SkillTotal can't be reached, the tool runs and the line says it wasn't checked; a skill from a website still asks.
 
 **An API key is optional.** Claude Code asks for one when you enable the plugin. Without a key, the hook still checks skills before they run and before they install, under a small per-IP rate limit. A key adds the session-start check of the skills you already have, your plan's limits instead of the per-IP one, and signs in the plugin's MCP server (below). With a key SkillTotal refuses, or one that expired (the plugin says when), it asks you for a new one:
 - at session start;
@@ -22,7 +23,7 @@ Safe and "not checked yet" never approve anything: Claude Code's own permissions
 
 **Make the plugin's key with no expiry.** New keys last 90 days by default, and checks stop when the key expires. When you make the key, choose **Never** under expiry, or use your Default key, which never expires.
 
-**Only a hash leaves your machine.** A skill is identified by its content hash (the same version identity an upload of its folder gets on skilltotal.com), never by sending its files. An MCP server is sent as its connection only (the URL without credentials or query, or the command with secret-looking arguments `<redacted>`) and the kind and place of any key typed into its config, never the key, its name, `env` or headers. A hook is sent as its command with secret-looking words redacted. The session-start check keeps a list of fingerprints of what it has seen in `~/.skilltotal/hook-seen.json` (hashes of the redacted forms, no config).
+**Only a hash leaves your machine.** A skill is identified by its content hash (the same version identity an upload of its folder gets on skilltotal.com), never by sending its files. An install is sent as its GitHub link, or as the website's name alone (no path, query or credentials, and never a name on your own network). An MCP server is sent as its connection only (the URL without credentials or query, or the command with secret-looking arguments `<redacted>`) and the kind and place of any key typed into its config, never the key, its name, `env` or headers. A hook is sent as its command with secret-looking words redacted. The session-start check keeps a list of fingerprints of what it has seen in `~/.skilltotal/hook-seen.json` (hashes of the redacted forms, no config).
 
 It also adds SkillTotal's MCP server (`check_addon` and friends), so Claude can look things up itself. A small skill (`skills/skilltotal/SKILL.md`) tells Claude when to: before it suggests, installs or configures an add-on, before it edits an MCP config, and when you ask whether something is safe. It also says that Not checked is not Safe. Your key also signs in the plugin's MCP server: its scan tools and your plan's limits. Without one, the MCP server's lookups work anonymously.
 
