@@ -22,6 +22,25 @@ function isSecretKind(value) {
 // packages/contracts/src/problem-codes.ts
 var WAITLIST_PROBLEM_CODE = "waitlist";
 
+// packages/contracts/src/decision.ts
+var DECISION = {
+  safe: "allow",
+  potential_risk: "review",
+  unsafe: "block",
+  malicious: "block"
+};
+var decisionOf = (verdict) => verdict ? DECISION[verdict] : "unknown";
+function repoSpeaks(r) {
+  const repo = r.repo;
+  if (!repo)
+    return null;
+  if (repo.own?.decision === "block")
+    return repo;
+  const gave = repo.own?.decision === r.decision || repo.verdict !== null && decisionOf(repo.verdict) === r.decision;
+  const addons = r.addons ?? (r.addon ? [r.addon] : []);
+  return gave && addons.every((a) => a.decision !== r.decision) ? repo : null;
+}
+
 // packages/contracts/src/install-clients.ts
 var SITE_ORIGIN = "https://skilltotal.com";
 var MCP_URL = "https://api.skilltotal.com/mcp";
@@ -756,7 +775,10 @@ function isAddon(v) {
 }
 var isAddonList = (max) => (v) => Array.isArray(v) && v.length <= max && v.every(isAddon);
 function isRepo(v) {
-  return isObject(v) && isVerdictOrNull(v.verdict) && optional(v.checked, (c) => c === true) && optional(v.label, isString) && optional(v.review, (r) => r === "pending") && isString(v.reportUrl);
+  return isObject(v) && isVerdictOrNull(v.verdict) && optional(v.checked, (c) => c === true) && optional(v.label, isString) && optional(v.review, (r) => r === "pending") && optional(v.own, isOwn) && isString(v.reportUrl);
+}
+function isOwn(v) {
+  return isObject(v) && VERDICTS.includes(v.verdict) && DECISIONS.includes(v.decision) && Array.isArray(v.kinds) && v.kinds.every(isString);
 }
 function isResult(v) {
   return isObject(v) && STATUSES.includes(v.status) && DECISIONS.includes(v.decision) && optional(v.addon, isAddon) && optional(v.addons, isAddonList(25)) && optional(v.repo, isRepo) && optional(v.matches, isAddonList(10)) && optional(v.scanUrl, isString);
@@ -3639,6 +3661,41 @@ function unseen(r) {
     return `${n} add-on${n === 1 ? "" : "s"} not scanned yet`;
   return !r.repo && r.decision === "unknown" ? "not every add-on is scanned" : null;
 }
+function flaggedRepo(what, found, r, named) {
+  const repo = r?.repo;
+  if (!repo || r.decision !== "block" && r.decision !== "review")
+    return null;
+  const own = repo.own;
+  const mentioned = named && own?.decision === "review";
+  const speaks = repoSpeaks(r) !== null && !(mentioned && r.decision === "review");
+  if (!speaks && (!own || mentioned))
+    return null;
+  const decision = worst([
+    ...own ? [own.decision] : [],
+    ...speaks ? [r.decision] : [],
+    ...found.map((a) => a.decision)
+  ]);
+  const word = shownLabel(decision === "block" ? "malicious" : "potential_risk");
+  const why = own ? ownFiles(own) : "its repository's verdict";
+  const risky = found.filter((a) => a.verdict && a.verdict !== "safe");
+  return {
+    decision,
+    body: `${word} · ${what} · ${why} · ${repo.reportUrl}${flaggedLines(risky)}`,
+    bad: [`${what} (${word}: ${why}, ${repo.reportUrl})`, ...risky.map(badName)],
+    tally: { rank: decision === "block" ? "unsafe" : "potential_risk", word }
+  };
+}
+var ownFiles = (own) => `its repository's own files: ${own.kinds.map(nm).join(", ")}`;
+function mentioning(r, j) {
+  const own = r?.repo?.own;
+  if (!r?.repo || !own)
+    return j;
+  const [first, ...rest] = j.body.split(`
+`);
+  const body = [`${first} · flagged too, ${ownFiles(own)} · ${r.repo.reportUrl}`, ...rest].join(`
+`);
+  return { ...j, body };
+}
 function missed(what, r) {
   if (r && scanning(r))
     return notChecked(`${what} has no report yet. Scanning it now (free)…`);
@@ -3679,11 +3736,14 @@ function skillCheck(t) {
     what,
     judge: (r) => {
       const found = r ? picked(t, r) : [];
+      const repo = flaggedRepo(what, found, r, t.skills.length > 0);
+      if (repo)
+        return repo;
       if (!r || !found.length)
         return missed(what, r);
       const all2 = t.skills.every((s) => found.some((a) => named(a, s.toLowerCase())));
       const left = !t.skills.length ? unseen(r) : all2 ? null : unseen(r) ?? "not every skill named is checked";
-      return several(what, found, r, worst(found.map((a) => a.decision)), left);
+      return mentioning(r, several(what, found, r, worst(found.map((a) => a.decision)), left));
     }
   };
 }
@@ -3770,6 +3830,9 @@ function marketplaceCheck(url, shown) {
     what,
     judge: (r) => {
       const found = r ? all(r) : [];
+      const repo = flaggedRepo(what, found, r, false);
+      if (repo)
+        return repo;
       if (!r || !found.length)
         return missed(what, r);
       return several(what, found, r, worst(found.map((a) => a.decision)));
@@ -3779,8 +3842,14 @@ function marketplaceCheck(url, shown) {
 function judgePlugin(name, r) {
   const who = `${nm(name)} (plugin)`;
   const found = r ? all(r) : [];
+  const repo = flaggedRepo(who, found, r, true);
+  if (repo)
+    return repo;
   if (!r || !found.length)
     return missed(who, r);
+  return mentioning(r, pluginLine(who, found, r));
+}
+function pluginLine(who, found, r) {
   const plugin = found.filter((a) => a.type === "plugin").sort((x, y) => x.source.kind === "github" && y.source.kind === "github" ? x.source.path.length - y.source.path.length : 0)[0];
   const parts = found.filter((a) => a !== plugin);
   const risky = parts.filter((a) => a.decision === "block" || a.decision === "review");
