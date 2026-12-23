@@ -318,8 +318,10 @@ var common_default = {
     signInReason: "Reading reports never needs an account. {limit, plural, one {# free scan} other {# free scans}} {period, select, month {a month} other {a day}}, {workEmailLimit, number} with a work email.",
     signInReasonUnknown: "Reading reports never needs an account. Free scans with an account, more with a work email.",
     workEmailReason: "Sign in with a work email to get {limit, plural, one {# scan} other {# scans}} {period, select, month {a month} other {a day}}.",
+    workEmailReasonDay: "Sign in with a work email to get {day, plural, one {# scan} other {# scans}} a day and {limit, number} {period, select, month {a month} other {a day}}.",
     workEmailReasonUnknown: "Sign in with a work email to get more scans.",
-    workEmailShort: "{limit, number} {period, select, month {a month} other {a day}}"
+    workEmailShort: "{limit, number} {period, select, month {a month} other {a day}}",
+    workEmailShortDay: "{day, number} a day and {limit, number} {period, select, month {a month} other {a day}}"
   },
   meter: {
     noLimit: "{value} · no limit"
