@@ -5,7 +5,7 @@ A Claude Code plugin that shows SkillTotal's verdict at the moments that matter,
 | When | What you see | What it changes |
 |---|---|---|
 | Before a skill runs | `✓ SkillTotal: Safe · pdf-tools · this exact version · <report>` | Unsafe or Potential risk asks first. A copy with no report that shares its name with a blocked skill asks first. |
-| Before `npx skills add …` (or a `git clone` into `skills/` or `.claude/`) | `✗ SkillTotal: Unsafe · env-doctor · found: … · <report>` | Unsafe is denied, Potential risk asks. In the default permission mode the verdict is shown in the approval prompt. |
+| Before `npx skills add …` (or a `git clone` into `skills/` or `.claude/`) | `✗ SkillTotal: Unsafe · env-doctor · found: … · <report>` | Unsafe is denied, Potential risk asks. A skill named with `--skill` that SkillTotal has no verdict for (not found, not scanned yet) asks in every permission mode; when SkillTotal couldn't check it (a failed scan, no free scan left), it runs and says so; with several names, it asks instead when the repository holds a flagged skill no name matched. In the default permission mode the verdict is shown in the approval prompt. |
 | Before a skill from anywhere but GitHub (`npx skills add https://docs.example.com`, GitLab) | `? SkillTotal: skills from docs.example.com aren't checked: they aren't on GitHub, so SkillTotal can't read them. Don't treat them as safe.` | Asks first, in every permission mode. A site SkillTotal knows as malicious is denied, and a skill that already came from one asks before it runs. |
 | Before `claude mcp add …` (also `add-json`, `add-from-claude-desktop`, and `codex`/`gemini mcp add`) | `? SkillTotal: postgres (MCP server) is Not scanned: public scans don't read MCP servers yet. Don't treat it as safe.` | A server matching SkillTotal's known-malicious checks is denied. A key typed into its config asks. |
 | Before `claude plugin install …` or `claude plugin marketplace add …` | `⚠ SkillTotal: Potential risk · foo (plugin) · 1 of 4 parts risky · <report>` | As for skills; a plugin whose parts aren't all scanned reads Partly scanned. |
@@ -14,7 +14,7 @@ A Claude Code plugin that shows SkillTotal's verdict at the moments that matter,
 
 Verdicts read as they do on skilltotal.com: a skill the scan found built to attack is shown as Unsafe, as on its report page.
 
-Safe and "not checked yet" never approve anything: Claude Code's own permissions still decide. If SkillTotal can't be reached, the tool runs and the line says it wasn't checked; a skill from a website still asks.
+Safe and "not checked yet" never approve anything: Claude Code's own permissions still decide. If SkillTotal can't be reached, the tool runs and the line says it wasn't checked; a skill from a website still asks. With several `--skill` names, if only the follow-up lookup fails and the repository holds a flagged skill none of them matched, it asks.
 
 **An API key is optional.** Claude Code asks for one when you enable the plugin. Without a key, the hook still checks skills before they run and before they install, under a small per-IP rate limit. A key adds the session-start check of the skills you already have, your plan's limits instead of the per-IP one, and signs in the plugin's MCP server (below). With a key SkillTotal refuses, or one that expired (the plugin says when), it asks you for a new one:
 - at session start;

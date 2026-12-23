@@ -21,6 +21,18 @@ function repoSpeaks(r) {
 }
 var partlySafe = (a) => a.verdict === "safe" && a.decision === "unknown";
 var NO_SCAN_HELPS = new Set(["content_too_large", "unsupported_content"]);
+function reportIn(addons, at) {
+  const same = (a, b) => a.toLowerCase() === b.toLowerCase();
+  return addons.find((a) => a.source.kind === "github" && same(a.source.owner, at.owner) && same(a.source.repo, at.repo))?.reportUrl;
+}
+var foldSkillName = (name) => name.toLowerCase().replace(/[\s_-]+/g, "-");
+function pickSkills(items, want, namesOf) {
+  const exact = items.filter((i) => namesOf(i)[0]?.toLowerCase() === want.toLowerCase());
+  if (exact.length)
+    return exact;
+  const folded = foldSkillName(want);
+  return items.filter((i) => namesOf(i).some((n) => n !== undefined && foldSkillName(n) === folded));
+}
 
 // packages/contracts/src/scannable.ts
 var LAUNCH_SCAN_TYPES = ["skill", "mcp", "plugin"];
@@ -3877,44 +3889,111 @@ var worstTally = (found) => {
   const sorted = [...found].sort((x, y) => RANK[y.decision] - RANK[x.decision]);
   return sorted[0] ? tallyOfAddon(sorted[0]) : UNCHECKED;
 };
-function picked(t, r) {
-  const skills = all(r).filter((a) => a.type === "skill");
-  if (!t.skills.length)
-    return skills;
-  const want = new Set(t.skills.map((s) => s.toLowerCase()));
-  return skills.filter((a) => [...want].some((s) => named(a, s)));
+var narrowed = (t) => skillQueryUrl(t) !== t.url;
+var skillsIn = (r) => all(r).filter((a) => a.type === "skill");
+var skillNames = (a) => [
+  a.name,
+  a.source.kind === "github" ? a.source.path.split("/").pop() : undefined
+];
+var risky = (a) => a.decision === "block" || a.decision === "review";
+var LOOKUPS_MAX = 5;
+var mayBeLeft = (r, name) => r.leftSkills ? r.leftSkills.some((s) => foldSkillName(s) === foldSkillName(name)) : Boolean(r.leftToScan);
+function answeredBy(r, name) {
+  const picked = pickSkills(skillsIn(r), name, skillNames);
+  return picked.length > 0 && picked.every((a) => a.verdict) && !mayBeLeft(r, name);
 }
-function named(a, want) {
-  const folder = a.source.kind === "github" ? a.source.path.split("/").pop() : undefined;
-  return a.name.toLowerCase() === want || folder?.toLowerCase() === want;
+var lookupName = (name) => SKILL_NAME.test(name) ? name : foldSkillName(name);
+function lookAgain(t, r) {
+  if (!r || !skillsIn(r).length && !r.leftSkills?.length)
+    return [];
+  return [...new Set(t.skills)].filter((n) => SKILL_NAME.test(lookupName(n)) && !answeredBy(r, n)).sort((x, y) => Number(mayBeLeft(r, x)) - Number(mayBeLeft(r, y))).slice(0, LOOKUPS_MAX);
 }
-function skillCheck(t) {
-  const what = nm(t.skills.length ? `${t.skills.join(", ")} from ${t.shown}` : t.shown);
+function besideRisks(j, others) {
+  if (!others.length)
+    return j;
+  const body = `${j.body}
+   Also at this link, not among the names asked for:${flaggedLines(others)}`;
+  return { ...j, body };
+}
+var couldNot = (r) => r.status === "not_found" && (r.missScan ? r.missScan.status === "failed" : Boolean(r.missAllowance) || r.missPrompt !== undefined && r.missPrompt.kind !== "last_free");
+function namedCheck(t, what) {
+  const one = narrowed(t);
+  const url = one ? skillQueryUrl(t) : t.url;
+  const names = [...new Set(t.skills)];
   return {
-    query: { url: skillQueryUrl(t) },
-    waits: t.skills.length === 1 || !t.skills.length && intoRepo(t.url),
+    query: { url },
+    waits: one,
     what,
-    judge: (r) => {
-      const found = r ? picked(t, r) : [];
-      const url = skillQueryUrl(t);
-      const repo = flaggedRepo(what, found, r, t.skills.length > 0);
+    follow: (r) => one ? [] : lookAgain(t, r).map((name) => ({ url: skillQueryUrl({ ...t, skills: [lookupName(name)] }) })),
+    judge: (r, more = []) => {
+      const again = one ? [] : lookAgain(t, r);
+      const each = (one ? [names.join(", ")] : names).map((name) => {
+        if (one) {
+          const picked2 = r ? skillsIn(r) : [];
+          const answered2 = picked2.length > 0 && picked2.every((a) => a.verdict) && r?.decision !== "unknown";
+          return { name, picked: picked2, answered: answered2, failed: Boolean(r && couldNot(r)) };
+        }
+        const first = r ? pickSkills(skillsIn(r), name, skillNames) : [];
+        const i = again.indexOf(name);
+        const own = i >= 0 ? more[i] : undefined;
+        const picked = [...first, ...own ? skillsIn(own) : []];
+        const answered = picked.length > 0 && picked.every((a) => a.verdict) && (i >= 0 ? Boolean(own) && own?.decision !== "unknown" : Boolean(r) && answeredBy(r, name));
+        const failed = i >= 0 ? !own || couldNot(own) : Boolean(r && couldNot(r) && !skillsIn(r).length);
+        return { name, picked, answered, failed };
+      });
+      const found = [...new Map(each.flatMap((e) => e.picked).map((a) => [a.id, a])).values()];
+      const missing = each.filter((e) => !e.answered);
+      const unanswered = missing.map((e) => e.name);
+      const others = one || !r ? [] : skillsIn(r).filter((a) => risky(a) && !found.some((f) => f.id === a.id));
+      const done = (j) => ({
+        ...besideRisks(j, others),
+        ...missing.some((e) => !e.failed || others.length) ? { ask: true } : {}
+      });
+      const repo = flaggedRepo(what, found, r, true);
       if (repo)
-        return withRest(repo, r, url);
+        return done(withRest(repo, r, url));
       if (!r || !found.length)
-        return missed(what, r);
-      const all2 = t.skills.every((s) => found.some((a) => named(a, s.toLowerCase())));
-      const twin = !r.leftSkills || t.skills.some((s) => r.leftSkills?.includes(s.toLowerCase()));
-      const left = all2 && t.skills.length > 1 && !twin ? null : unseen(r, url) ?? (all2 ? null : "not every skill named is checked");
-      return mentioning(r, several(what, found, r, worst(found.map((a) => a.decision)), left, url));
+        return done(missed(what, r));
+      const left = one ? unseen(r, url) : unanswered.length ? `${unanswered.map(nm).join(", ")} not checked` : null;
+      const decision = worst(found.map((a) => a.decision));
+      return done(mentioning(r, several(what, found, r, decision, left, url)));
     }
   };
 }
+function skillCheck(asked) {
+  const t = asked.skills.includes("*") ? { ...asked, skills: [] } : asked;
+  const what = nm(t.skills.length ? `${t.skills.join(", ")} from ${t.shown}` : t.shown);
+  if (t.skills.length)
+    return namedCheck(t, what);
+  return {
+    query: { url: t.url },
+    waits: intoRepo(t.url),
+    what,
+    judge: (r) => {
+      const found = r ? skillsIn(r) : [];
+      const repo = flaggedRepo(what, found, r, false);
+      if (repo)
+        return withRest(repo, r, t.url);
+      if (!r || !found.length)
+        return missed(what, r);
+      const decision = worst(found.map((a) => a.decision));
+      return mentioning(r, several(what, found, r, decision, unseen(r, t.url), t.url));
+    }
+  };
+}
+function wholeLink(r, found, url) {
+  if (r.repo)
+    return r.repo.reportUrl;
+  const at2 = url ? parseInput(url) : null;
+  return at2?.kind === "github" ? reportIn(found, at2) : found[0]?.reportUrl;
+}
+var linked = (url) => url ? ` · ${url}` : "";
 function several(what, found, r, decision, left, url) {
   if (left && decision === "allow") {
-    const link2 = wholeRepo(r, url)?.reportUrl ?? found[0]?.reportUrl;
+    const link = linked(wholeLink(r, found, url));
     return {
       decision: "unknown",
-      body: `Partly scanned · ${what} · ${tallyOfLine(found)}, ${left} · ${link2}${restLink(r, url)}`,
+      body: `Partly scanned · ${what} · ${tallyOfLine(found)}, ${left}${link}${restLink(r, url)}`,
       bad: [],
       tally: PARTLY
     };
@@ -3931,10 +4010,9 @@ function several(what, found, r, decision, left, url) {
     };
   }
   const tally = tallyOfLine(found);
-  const link = r.repo?.reportUrl ?? found[0]?.reportUrl;
   return {
     decision,
-    body: `${what} · ${tally} · ${link}${more}${flaggedLines(bad)}`,
+    body: `${what} · ${tally}${linked(wholeLink(r, found, url))}${more}${flaggedLines(bad)}`,
     bad: bad.map(badName),
     tally: worstTally(found)
   };
@@ -4014,7 +4092,7 @@ function judgePlugin(name, r, url) {
 function pluginLine(who, found, r, url) {
   const plugin = found.filter((a) => a.type === "plugin").sort((x, y) => x.source.kind === "github" && y.source.kind === "github" ? x.source.path.length - y.source.path.length : 0)[0];
   const parts = found.filter((a) => a !== plugin);
-  const risky = parts.filter((a) => a.decision === "block" || a.decision === "review");
+  const risky2 = parts.filter((a) => a.decision === "block" || a.decision === "review");
   const unscanned = parts.filter((a) => !a.verdict).length;
   const own = plugin?.verdict ? plugin : null;
   const scanned = parts.filter((a) => a.verdict);
@@ -4029,13 +4107,15 @@ function pluginLine(who, found, r, url) {
     tally = PARTLY;
   }
   const n = parts.length;
-  const detail = risky.length ? ` · ${risky.length} of ${n} part${n === 1 ? "" : "s"} risky` : unscanned ? ` · ${unscanned} of ${n} part${n === 1 ? "" : "s"} not scanned` : left && wholeRepo(r, url) ? ` · ${left}` : "";
-  const link = plugin?.reportUrl ?? r.repo?.reportUrl ?? found[0].reportUrl;
+  const detail = risky2.length ? ` · ${risky2.length} of ${n} part${n === 1 ? "" : "s"} risky` : unscanned ? ` · ${unscanned} of ${n} part${n === 1 ? "" : "s"} not scanned` : left && wholeRepo(r, url) ? ` · ${left}` : "";
+  const at2 = url ? parseInput(url) : null;
+  const pluginPage = at2?.kind === "github" && plugin ? reportIn([plugin], at2) : plugin?.reportUrl;
+  const link = pluginPage ?? wholeLink(r, found, url);
   const flagged = decision === "block" || decision === "review";
   return {
     decision,
-    body: `${word} · ${who}${detail} · ${link}${restLink(r, url)}${flaggedLines(risky)}`,
-    bad: flagged ? [`${who} (${word}${detail}, ${link})`] : [],
+    body: `${word} · ${who}${detail}${linked(link)}${restLink(r, url)}${flaggedLines(risky2)}`,
+    bad: flagged ? [`${who} (${word}${detail}${link ? `, ${link}` : ""})`] : [],
     tally
   };
 }
@@ -4367,6 +4447,18 @@ ${ASK_FIRST}`);
 ${line}`, line);
     }
   }
+  const follows = sent.map((c, i) => c.follow?.(results[i] ?? null) ?? []);
+  const further = follows.flat().slice(0, limit);
+  let answers = [];
+  if (further.length) {
+    try {
+      answers = (await deps.lookup(further)).results;
+    } catch {
+      answers = [];
+    }
+  }
+  let next = 0;
+  const more = follows.map((f) => f.map(() => answers[next++]));
   const judged = checks.map((c) => {
     if (c.query === null)
       return c.judge(null);
@@ -4376,27 +4468,30 @@ ${line}`, line);
         ...c.judge(null),
         body: `this install has more than ${limit} add-ons: the rest aren't checked.`
       };
-    return c.judge(results[i] ?? null);
+    return c.judge(results[i] ?? null, more[i]);
   });
   const decision = worst(judged.map((j) => j.decision));
   const systemMessage = [...scanningLine ? [scanningLine] : [], ...judged.map(lineOf)].join(`
 `);
-  const named2 = judged.flatMap((j) => j.bad).join("; ");
+  const named = judged.flatMap((j) => j.bad).join("; ");
   if (decision === "block") {
     return {
       systemMessage,
       hookSpecificOutput: {
         hookEventName: "PreToolUse",
         permissionDecision: "deny",
-        permissionDecisionReason: `SkillTotal blocked this install: ${named2}. Don't retry it or install it another way. Tell the user what SkillTotal found and give them the report link.`
+        permissionDecisionReason: `SkillTotal blocked this install: ${named}. Don't retry it or install it another way. Tell the user what SkillTotal found and give them the report link.`
       }
     };
   }
   if (decision === "review")
-    return ask(systemMessage, [`SkillTotal flagged ${named2}. Review before installing.`, ...unread].join(`
+    return ask(systemMessage, [`SkillTotal flagged ${named}. Review before installing.`, ...unread].join(`
 `));
   if (unread.length)
     return ask(systemMessage, `${systemMessage}
+${ASK_FIRST}`);
+  if (judged.some((j) => j.ask))
+    return ask(systemMessage, input.permission_mode === "default" ? systemMessage : `${systemMessage}
 ${ASK_FIRST}`);
   if (input.permission_mode === "default")
     return ask(systemMessage, systemMessage);
@@ -4590,21 +4685,21 @@ function placeOf(url) {
   return { owner: m[1], repo: m[2].replace(/\.git$/, ""), ...path ? { path } : {} };
 }
 function inventory(cwd, skills, deps) {
-  const named2 = (name) => inlineName(name, 200).replace(/^[/~\\]+/, "") || "unnamed";
+  const named = (name) => inlineName(name, 200).replace(/^[/~\\]+/, "") || "unnamed";
   const items = [
     ...skills.map((s) => ({
       type: "skill",
-      name: named2(s.displayName),
+      name: named(s.displayName),
       ...s.hash ? { hash: s.hash } : {}
     })),
     ...configuredServers(cwd, deps.home, deps.env).map((s) => ({
       type: "mcp",
-      name: named2(s.name)
+      name: named(s.name)
     })),
     ...enabledInstalledPlugins(cwd, deps.home, deps.env).map((p) => {
       const where2 = pluginWhere(p.plugin, p.marketplace, deps.home ?? homedir7(), deps.env ?? process.env);
       const place = "url" in where2 ? placeOf(where2.url) : undefined;
-      return { type: "plugin", name: named2(p.plugin), ...place ? { place } : {} };
+      return { type: "plugin", name: named(p.plugin), ...place ? { place } : {} };
     })
   ];
   const fits = (i) => !/^([A-Za-z]:[\\/]|\\\\)/.test(i.name) && !i.name.includes("/..");
