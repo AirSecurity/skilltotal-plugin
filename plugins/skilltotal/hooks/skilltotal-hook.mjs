@@ -443,6 +443,50 @@ var common_default = {
       current: "OWASP Agentic Skills Top 10, AST01: skills built to act as an attack vector."
     },
     recentFlagged: "Recent reports"
+  },
+  workEmail: {
+    addedToast: "Your work email is added.",
+    change: "Use another email",
+    codeLabel: "6-digit code",
+    codePlaceholder: "6-digit code",
+    codeSent: "We sent a code to <b>{email}</b>. It works for 10 minutes.",
+    confirm: "Confirm",
+    done: "<b>{email}</b> is added. You now get {limit, plural, one {# scan} other {# scans}} {period, select, month {a month} other {a day}}{capped, select, yes {{period, select, month {, up to {day, number} a day} other {}}} other {}}.",
+    error: {
+      alreadyAdded: "Your account already has a work email. Remove it in Account settings to add another.",
+      alreadyWork: "Your account already has the work-email limits.",
+      botCheck: "The bot check didn't pass. Try again.",
+      disposable: "That's a disposable address. Add one from your company.",
+      expiredCode: "That code doesn't work any more. Ask for a new one.",
+      failed: "The email couldn't be sent. Try again.",
+      invalid: "Enter an email address.",
+      invalidCode: "That code isn't right. Check it and try again.",
+      ownAddress: "That's the address you sign in with.",
+      personal: "That's a personal address. Add one from your company.",
+      plus: "Add the address without the part after the plus sign.",
+      rateLimited: "Too many tries. Try again later.",
+      rateLimitedFor: "Too many tries. Try again in {minutes, plural, one {# minute} other {# minutes}}.",
+      relay: "That's a forwarding address. Add your own work address.",
+      resting: "This address was on another account. It can be added {days} days after it left that one.",
+      shortCode: "Enter the 6 digits from the email.",
+      signedOut: "You're signed out. Sign in again to add it.",
+      taken: "This address belongs to another SkillTotal account.",
+      unavailable: "Adding a work email isn't available right now.",
+      unchecked: "We can't check this address right now. Try again later.",
+      unknown: "Something went wrong. Try again."
+    },
+    label: "Your work email",
+    line: "Add your work email and get {workEmail}. We'll send a code to confirm it.",
+    lineUnknown: "Add your work email and get more scans. We'll send a code to confirm it.",
+    placeholder: "you@company.com",
+    remove: "Remove",
+    removed: "Your work email was removed.",
+    removeHint: "Removing it takes its limits back. Scans you've used stay used.",
+    resend: "Send a new code",
+    resendIn: "Send a new code in {seconds}s",
+    resent: "We sent a new code.",
+    send: "Send code",
+    title: "Work email"
   }
 };
 
