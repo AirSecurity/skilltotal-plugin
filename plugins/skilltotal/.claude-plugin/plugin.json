@@ -1,7 +1,7 @@
 {
   "$schema": "https://agent-plugins.org/schemas/1.0.0/plugin.schema.json",
   "name": "skilltotal",
-  "version": "0.1.424",
+  "version": "0.1.438",
   "description": "SkillTotal by AIR checks every skill before it runs and every install (skills, MCP servers, plugins) before it starts, and shows you the verdict. It sends a content hash, a name, a link or an MCP server's redacted connection, never files or keys.",
   "author": {
     "name": "AIR Security",
@@ -21,6 +21,11 @@
       "title": "SkillTotal API key",
       "description": "Optional. Without a key, skills are still checked before they run and install. A key adds the session-start check, your plan's limits and the MCP server's scan tools. Make one at skilltotal.com/account/settings/api-keys (free; choose Never under expiry).",
       "sensitive": true
+    },
+    "pair": {
+      "type": "string",
+      "title": "Install code (leave empty)",
+      "description": "Filled in by the install line copied from skilltotal.com. It is sent with the first check that SkillTotal counts, so it can tell where the install started."
     }
   }
 }

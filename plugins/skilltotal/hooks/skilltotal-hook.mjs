@@ -1,5 +1,5 @@
 // packages/agent-hook/src/cli.ts
-import { homedir as homedir8 } from "node:os";
+import { homedir as homedir9 } from "node:os";
 
 // packages/contracts/src/decision.ts
 var DECISION = {
@@ -144,7 +144,11 @@ var INSTALL_CLIENTS = [
     kind: "agent",
     installs: "plugin",
     init: initCommand("claude-code"),
-    command: () => `${CLAUDE_PLUGIN_COMMANDS.addMarketplace} && ${CLAUDE_PLUGIN_COMMANDS.install}`,
+    command: (o) => {
+      const { addMarketplace, install } = CLAUDE_PLUGIN_COMMANDS;
+      const pair = o?.pluginCode ? pairOf(o) : null;
+      return pair ? `${addMarketplace} && ${install} --config pair=${pair} || ${install}` : `${addMarketplace} && ${install}`;
+    },
     mcpCommand: (o) => `claude mcp add --transport http skilltotal ${shellUrl(o)}`,
     config: (o) => ({
       path: ".mcp.json",
@@ -657,9 +661,20 @@ var plugin_default = {
       title: "SkillTotal API key",
       description: "Optional. Without a key, skills are still checked before they run and install. A key adds the session-start check, your plan's limits and the MCP server's scan tools. Make one at skilltotal.com/account/settings/api-keys (free; choose Never under expiry).",
       sensitive: true
+    },
+    pair: {
+      type: "string",
+      title: "Install code (leave empty)",
+      description: "Filled in by the install line copied from skilltotal.com. It is sent with the first check that SkillTotal counts, so it can tell where the install started."
     }
   }
 };
+
+// packages/agent-hook/src/device.ts
+import { randomInt } from "node:crypto";
+import { readFileSync as readFileSync2 } from "node:fs";
+import { homedir, platform } from "node:os";
+import { join as join2 } from "node:path";
 
 // packages/agent-hook/src/device-key.ts
 import { chmodSync, mkdirSync, readFileSync, renameSync, writeFileSync } from "node:fs";
@@ -816,6 +831,73 @@ function deviceKeys(o) {
   };
 }
 
+// packages/agent-hook/src/device.ts
+var ALPHABET = "0123456789ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz";
+var deviceFile = (home = homedir()) => join2(home, ".skilltotal", "device.json");
+function newDeviceId() {
+  let id = "dev_";
+  for (let i = 0;i < 22; i++)
+    id += ALPHABET[randomInt(ALPHABET.length)];
+  return id;
+}
+function readDeviceId(home = homedir()) {
+  try {
+    const v = JSON.parse(readFileSync2(deviceFile(home), "utf8")).id;
+    return isDeviceId(v) ? v : null;
+  } catch {
+    return null;
+  }
+}
+var inCi = (env) => Boolean(env.CI && env.CI !== "false" && env.CI !== "0");
+function deviceId(home = homedir(), env = process.env) {
+  if (inCi(env))
+    return null;
+  const known = readDeviceId(home);
+  if (known)
+    return known;
+  const id = newDeviceId();
+  return writeDeviceFile(home, { id }) ? id : null;
+}
+var SYSTEMS = { darwin: "macOS", linux: "Linux", win32: "Windows" };
+function deviceLabel(id, system = platform()) {
+  return `${SYSTEMS[system] ?? "Device"} · ${id.slice(-4)}`;
+}
+
+// packages/agent-hook/src/pair-once.ts
+import { createHash } from "node:crypto";
+import { mkdirSync as mkdirSync2, rmSync, writeFileSync as writeFileSync2 } from "node:fs";
+import { homedir as homedir2 } from "node:os";
+import { dirname as dirname2, join as join3 } from "node:path";
+var pairMarker = (code, home = homedir2()) => join3(home, ".skilltotal", `paired-${createHash("sha256").update(code).digest("hex").slice(0, 16)}`);
+function pairOnce(code, home = homedir2()) {
+  const file = pairMarker(code, home);
+  let state = "free";
+  return {
+    take() {
+      if (state !== "free")
+        return;
+      try {
+        mkdirSync2(dirname2(file), { recursive: true, mode: 448 });
+        writeFileSync2(file, "", { flag: "wx", mode: 384 });
+      } catch {
+        return;
+      }
+      state = "held";
+      return code;
+    },
+    keep() {
+      if (state === "held")
+        state = "kept";
+    },
+    back() {
+      if (state !== "held")
+        return;
+      state = "free";
+      rmSync(file, { force: true });
+    }
+  };
+}
+
 // packages/agent-hook/src/reply.ts
 var isObject = (v) => typeof v === "object" && v !== null && !Array.isArray(v);
 var isString = (v) => typeof v === "string";
@@ -887,15 +969,17 @@ class NotApproved extends Error {
     this.name = "NotApproved";
   }
 }
-function apiOptions(env) {
+function apiOptions(env, home) {
   const baseUrl = (env.SKILLTOTAL_API_URL || DEFAULT_API_URL).replace(/\/$/, "");
   const apiKey = (env.CLAUDE_PLUGIN_OPTION_API_KEY || "").trim();
   const pair = normalizePairCode(env.SKILLTOTAL_PAIR);
+  const configured = inCi(env) ? null : normalizePairCode(env.CLAUDE_PLUGIN_OPTION_PAIR);
   return {
     baseUrl,
     siteUrl: (env.SKILLTOTAL_SITE_URL || siteOf(baseUrl)).replace(/\/$/, ""),
     ...apiKey ? { apiKey } : {},
     ...pair ? { pair } : {},
+    ...configured ? { pairOnce: pairOnce(configured, home) } : {},
     timeoutMs: Number(env.SKILLTOTAL_TIMEOUT_MS) || 4000
   };
 }
@@ -926,12 +1010,12 @@ var HOOK_HEADERS = {
 };
 function lookupClient(o) {
   const f = o.fetch ?? fetch;
-  const send = (items, key) => f(`${o.baseUrl}/v1/public/lookup:batch`, {
+  const send = (items, key, pair) => f(`${o.baseUrl}/v1/public/lookup:batch`, {
     method: "POST",
     headers: {
       "content-type": "application/json",
       ...HOOK_HEADERS,
-      ...o.pair ? { [PAIR_HEADER]: o.pair } : {},
+      ...pair ? { [PAIR_HEADER]: pair } : {},
       ...deviceHeader(o),
       ...key ? { authorization: `Bearer ${key}` } : {}
     },
@@ -940,10 +1024,20 @@ function lookupClient(o) {
   });
   return async (items) => {
     const deviceKey = o.apiKey ? undefined : await o.deviceKeys?.ready();
-    let res = await send(items, o.apiKey ?? deviceKey);
-    if (res.status === 401 && deviceKey) {
-      o.deviceKeys?.refused();
-      res = await send(items, undefined);
+    const once = o.pairOnce?.take();
+    const pair = o.pair ?? once;
+    let counted = false;
+    let res;
+    try {
+      res = await send(items, o.apiKey ?? deviceKey, pair);
+      if (res.status === 401 && deviceKey) {
+        o.deviceKeys?.refused();
+        res = await send(items, undefined, pair);
+      }
+      counted = res.ok;
+    } finally {
+      if (once)
+        counted ? o.pairOnce?.keep() : o.pairOnce?.back();
     }
     if (res.status === 401) {
       const p = await problemOf(res);
@@ -978,55 +1072,19 @@ function syncClient(o) {
   };
 }
 
-// packages/agent-hook/src/device.ts
-import { randomInt } from "node:crypto";
-import { readFileSync as readFileSync2 } from "node:fs";
-import { homedir, platform } from "node:os";
-import { join as join2 } from "node:path";
-var ALPHABET = "0123456789ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz";
-var deviceFile = (home = homedir()) => join2(home, ".skilltotal", "device.json");
-function newDeviceId() {
-  let id = "dev_";
-  for (let i = 0;i < 22; i++)
-    id += ALPHABET[randomInt(ALPHABET.length)];
-  return id;
-}
-function readDeviceId(home = homedir()) {
-  try {
-    const v = JSON.parse(readFileSync2(deviceFile(home), "utf8")).id;
-    return isDeviceId(v) ? v : null;
-  } catch {
-    return null;
-  }
-}
-var inCi = (env) => Boolean(env.CI && env.CI !== "false" && env.CI !== "0");
-function deviceId(home = homedir(), env = process.env) {
-  if (inCi(env))
-    return null;
-  const known = readDeviceId(home);
-  if (known)
-    return known;
-  const id = newDeviceId();
-  return writeDeviceFile(home, { id }) ? id : null;
-}
-var SYSTEMS = { darwin: "macOS", linux: "Linux", win32: "Windows" };
-function deviceLabel(id, system = platform()) {
-  return `${SYSTEMS[system] ?? "Device"} · ${id.slice(-4)}`;
-}
-
 // packages/agent-hook/src/hook.ts
-import { homedir as homedir7 } from "node:os";
+import { homedir as homedir8 } from "node:os";
 import { isAbsolute as isAbsolute2, relative as relative3, sep as sep3 } from "node:path";
 
 // packages/agent-hook/src/airctl.ts
 import { readFileSync as readFileSync4 } from "node:fs";
-import { homedir as homedir3 } from "node:os";
-import { join as join4 } from "node:path";
+import { homedir as homedir4 } from "node:os";
+import { join as join5 } from "node:path";
 
 // packages/agent-hook/src/skills.ts
 import { closeSync, openSync, readdirSync, readFileSync as readFileSync3, readSync, statSync } from "node:fs";
-import { homedir as homedir2 } from "node:os";
-import { dirname as dirname2, join as join3, relative, sep } from "node:path";
+import { homedir as homedir3 } from "node:os";
+import { dirname as dirname3, join as join4, relative, sep } from "node:path";
 
 // packages/ingest/src/secrets.ts
 var PREFIXED = [
@@ -2868,9 +2926,9 @@ class BundleBuilder {
 var FETCH_MAX_FILE_BYTES = fetch_policy_default.maxFileBytes;
 
 // packages/ingest/src/identity.ts
-import { createHash } from "node:crypto";
+import { createHash as createHash2 } from "node:crypto";
 function gitBlobSha1(bytes) {
-  return createHash("sha1").update(`blob ${bytes.byteLength}\x00`).update(bytes).digest("hex");
+  return createHash2("sha1").update(`blob ${bytes.byteLength}\x00`).update(bytes).digest("hex");
 }
 var utf8 = new TextEncoder;
 function versionIdentity(files) {
@@ -2883,7 +2941,7 @@ function identityOfBlobs(files) {
     if (i > 0 && rows[i - 1]?.path === r.path)
       throw new Error(`duplicate path: ${r.path}`);
   });
-  return createHash("sha256").update(rows.map((r) => r.line).join(`
+  return createHash2("sha256").update(rows.map((r) => r.line).join(`
 `)).digest("hex");
 }
 var NO_MCP = new Map;
@@ -2906,7 +2964,7 @@ function isDir(p) {
 }
 function readSkillMd(dir) {
   try {
-    return readFileSync3(join3(dir, "SKILL.md"), "utf8");
+    return readFileSync3(join4(dir, "SKILL.md"), "utf8");
   } catch {
     return null;
   }
@@ -2940,7 +2998,7 @@ function folderFiles(dir) {
   let bytes = 0;
   const walk = (d) => {
     for (const e of readdirSync(d, { withFileTypes: true })) {
-      const full = join3(d, e.name);
+      const full = join4(d, e.name);
       const rel = relative(dir, full).split(sep).join("/");
       if (isJunkPath(rel)) {
         if (isHarmlessJunk(e, full))
@@ -2966,27 +3024,27 @@ function hashFolder(dir) {
   const files = folderFiles(dir);
   return files?.length ? versionIdentity(files) : null;
 }
-function skillRoots(cwd, home = homedir2(), env = process.env) {
+function skillRoots(cwd, home = homedir3(), env = process.env) {
   const roots = [];
-  const homes = new Set([home, homedir2()]);
+  const homes = new Set([home, homedir3()]);
   let d = cwd;
   for (;; ) {
     if (!homes.has(d))
-      roots.push(join3(d, ".claude", "skills"));
-    const up = dirname2(d);
+      roots.push(join4(d, ".claude", "skills"));
+    const up = dirname3(d);
     if (up === d)
       break;
     d = up;
   }
-  const personal = join3(configDir(home, env), "skills");
+  const personal = join4(configDir(home, env), "skills");
   return [...new Set([...roots, personal])].filter(isDir);
 }
-function configDir(home = homedir2(), env = process.env) {
-  return env.CLAUDE_CONFIG_DIR || join3(home, ".claude");
+function configDir(home = homedir3(), env = process.env) {
+  return env.CLAUDE_CONFIG_DIR || join4(home, ".claude");
 }
-function installedPlugins(home = homedir2(), env = process.env) {
+function installedPlugins(home = homedir3(), env = process.env) {
   try {
-    const raw = JSON.parse(readFileSync3(join3(configDir(home, env), "plugins", "installed_plugins.json"), "utf8"));
+    const raw = JSON.parse(readFileSync3(join4(configDir(home, env), "plugins", "installed_plugins.json"), "utf8"));
     const plugins = raw?.plugins;
     return plugins && typeof plugins === "object" ? plugins : {};
   } catch {
@@ -2997,20 +3055,20 @@ function pluginDirs(plugin, home, env) {
   return Object.entries(installedPlugins(home, env)).filter(([key]) => key.split("@")[0] === plugin).flatMap(([, installs]) => (Array.isArray(installs) ? installs : []).map((i) => i.installPath).filter((p) => Boolean(p)));
 }
 function findSkillDir(name, opts) {
-  const home = opts.home ?? homedir2();
+  const home = opts.home ?? homedir3();
   const env = opts.env ?? process.env;
   const colon = name.indexOf(":");
   if (colon > 0) {
     const plugin = name.slice(0, colon);
     const skill = name.slice(colon + 1);
-    const roots = [...opts.pluginRoots ?? [], ...pluginDirs(plugin, home, env)].map((p) => join3(p, "skills"));
+    const roots = [...opts.pluginRoots ?? [], ...pluginDirs(plugin, home, env)].map((p) => join4(p, "skills"));
     return matchIn(roots, skill);
   }
   return matchIn(skillRoots(opts.cwd, home, env), name);
 }
 function matchIn(roots, name) {
   for (const root of roots) {
-    const direct = join3(root, name);
+    const direct = join4(root, name);
     if (readSkillMd(direct) !== null)
       return direct;
   }
@@ -3020,9 +3078,9 @@ function matchIn(roots, name) {
     for (const e of readdirSync(root, { withFileTypes: true })) {
       if (!e.isDirectory())
         continue;
-      const md = readSkillMd(join3(root, e.name));
+      const md = readSkillMd(join4(root, e.name));
       if (md && frontmatterName(md) === name)
-        return join3(root, e.name);
+        return join4(root, e.name);
     }
   }
   return null;
@@ -3032,11 +3090,11 @@ function localSkill(name, dir) {
   const short = name.slice(name.indexOf(":") + 1);
   return { name, dir, hash: hashFolder(dir), displayName: md && frontmatterName(md) || short };
 }
-function installedSkills(cwd, home = homedir2(), env = process.env) {
+function installedSkills(cwd, home = homedir3(), env = process.env) {
   const out = [];
   for (const root of skillRoots(cwd, home, env)) {
     for (const e of readdirSync(root, { withFileTypes: true })) {
-      const dir = join3(root, e.name);
+      const dir = join4(root, e.name);
       if ((e.isDirectory() || isDir(dir)) && readSkillMd(dir) !== null)
         out.push(localSkill(e.name, dir));
     }
@@ -3058,9 +3116,9 @@ function readJson(path) {
 var isAirctl = (key) => key.split("@")[0] === AIRCTL_PLUGIN;
 function enabledPlugins(project, config) {
   const files = [
-    join4(config, "settings.json"),
-    join4(project, ".claude", "settings.json"),
-    join4(project, ".claude", "settings.local.json")
+    join5(config, "settings.json"),
+    join5(project, ".claude", "settings.json"),
+    join5(project, ".claude", "settings.local.json")
   ];
   const merged = {};
   for (const f of files) {
@@ -3074,7 +3132,7 @@ function airctlActive(opts) {
   const env = opts.env ?? process.env;
   if (env.SKILLTOTAL_FORCE === "1")
     return false;
-  const home = opts.home ?? homedir3();
+  const home = opts.home ?? homedir4();
   const keys = Object.keys(installedPlugins(home, env)).filter(isAirctl);
   if (!keys.length)
     return false;
@@ -3471,8 +3529,8 @@ function installTargets(line) {
 
 // packages/agent-hook/src/config-edits.ts
 import { readFileSync as readFileSync5 } from "node:fs";
-import { homedir as homedir4 } from "node:os";
-import { basename as basename2, isAbsolute, join as join5, relative as relative2, resolve, sep as sep2 } from "node:path";
+import { homedir as homedir5 } from "node:os";
+import { basename as basename2, isAbsolute, join as join6, relative as relative2, resolve, sep as sep2 } from "node:path";
 var isObject2 = (v) => typeof v === "object" && v !== null && !Array.isArray(v);
 function configFileOf(toolInput, o) {
   const raw = toolInput?.file_path;
@@ -3484,10 +3542,10 @@ function configFileOf(toolInput, o) {
   const path = isAbsolute(raw) ? raw : resolve(o.cwd, raw);
   if (name === ".mcp.json")
     return path;
-  const home = o.home ?? homedir4();
+  const home = o.home ?? homedir5();
   const config = configDir(home, o.env);
   if (name === ".claude.json")
-    return path === join5(home, name) || path === join5(config, name) ? path : null;
+    return path === join6(home, name) || path === join6(config, name) ? path : null;
   const dir = path.slice(0, -name.length - 1);
   return dir.endsWith(`${sep2}.claude`) || dir === config ? path : null;
 }
@@ -3587,7 +3645,7 @@ function configChanges(toolName, toolInput, path) {
   const hooks = [...hooksIn(after)].flatMap(([key, h]) => oldHooks.has(key) ? [] : [h]);
   return { servers, hooks };
 }
-function shownPath(path, cwd, home = homedir4()) {
+function shownPath(path, cwd, home = homedir5()) {
   const inProject = relative2(cwd, path);
   if (inProject && !inProject.startsWith("..") && !isAbsolute(inProject))
     return inProject.split(sep2).join("/");
@@ -3598,10 +3656,10 @@ function shownPath(path, cwd, home = homedir4()) {
 }
 
 // packages/agent-hook/src/installed.ts
-import { createHash as createHash2 } from "node:crypto";
-import { mkdirSync as mkdirSync2, readFileSync as readFileSync6, writeFileSync as writeFileSync2 } from "node:fs";
-import { homedir as homedir5 } from "node:os";
-import { join as join6, posix } from "node:path";
+import { createHash as createHash3 } from "node:crypto";
+import { mkdirSync as mkdirSync3, readFileSync as readFileSync6, writeFileSync as writeFileSync3 } from "node:fs";
+import { homedir as homedir6 } from "node:os";
+import { join as join7, posix } from "node:path";
 var isObject3 = (v) => typeof v === "object" && v !== null && !Array.isArray(v);
 function readJson2(path) {
   try {
@@ -3623,7 +3681,7 @@ function marketplaceRepo(source) {
   return g ? g.url.slice("https://github.com/".length).split("/").slice(0, 2).join("/") : null;
 }
 function knownMarketplaces(home, env) {
-  const known = readJson2(join6(configDir(home, env), "plugins", "known_marketplaces.json")) ?? {};
+  const known = readJson2(join7(configDir(home, env), "plugins", "known_marketplaces.json")) ?? {};
   return Object.entries(known).flatMap(([name, m]) => isObject3(m) ? [
     {
       name,
@@ -3659,10 +3717,10 @@ function trimSlashes(path) {
     end--;
   return path.slice(start, end);
 }
-function pluginWhere(plugin, marketplace, home = homedir5(), env = process.env) {
+function pluginWhere(plugin, marketplace, home = homedir6(), env = process.env) {
   const markets = knownMarketplaces(home, env).filter((m2) => marketplace === null || m2.name === marketplace);
   for (const m2 of markets) {
-    const manifest = m2.location ? readJson2(join6(m2.location, ".claude-plugin", "marketplace.json")) : null;
+    const manifest = m2.location ? readJson2(join7(m2.location, ".claude-plugin", "marketplace.json")) : null;
     const plugins = Array.isArray(manifest?.plugins) ? manifest.plugins : [];
     const entry = plugins.find((p) => isObject3(p) && p.name === plugin);
     if (!isObject3(entry))
@@ -3678,9 +3736,9 @@ function pluginWhere(plugin, marketplace, home = homedir5(), env = process.env) 
 function enabledPlugins2(cwd, home, env) {
   const out = new Map;
   const files = [
-    join6(configDir(home, env), "settings.json"),
-    join6(cwd, ".claude", "settings.json"),
-    join6(cwd, ".claude", "settings.local.json")
+    join7(configDir(home, env), "settings.json"),
+    join7(cwd, ".claude", "settings.json"),
+    join7(cwd, ".claude", "settings.local.json")
   ];
   for (const f of files) {
     const e = readJson2(f)?.enabledPlugins;
@@ -3690,7 +3748,7 @@ function enabledPlugins2(cwd, home, env) {
   }
   return out;
 }
-function enabledInstalledPlugins(cwd, home = homedir5(), env = process.env) {
+function enabledInstalledPlugins(cwd, home = homedir6(), env = process.env) {
   const installed = installedPlugins(home, env);
   const enabled = enabledPlugins2(cwd, home, env);
   const keys = new Set([...Object.keys(installed), ...[...enabled].filter(([, on]) => on).map(([k]) => k)]);
@@ -3707,7 +3765,7 @@ function enabledInstalledPlugins(cwd, home = homedir5(), env = process.env) {
     };
   });
 }
-function configuredServers(cwd, home = homedir5(), env = process.env) {
+function configuredServers(cwd, home = homedir6(), env = process.env) {
   const out = [];
   const add = (scope, servers) => {
     if (!isObject3(servers))
@@ -3717,32 +3775,32 @@ function configuredServers(cwd, home = homedir5(), env = process.env) {
         out.push({ scope, name, entry });
   };
   const dir = configDir(home, env);
-  const files = env.CLAUDE_CONFIG_DIR ? [join6(dir, ".claude.json"), join6(home, ".claude.json")] : [join6(home, ".claude.json")];
+  const files = env.CLAUDE_CONFIG_DIR ? [join7(dir, ".claude.json"), join7(home, ".claude.json")] : [join7(home, ".claude.json")];
   const claudeJson = files.map(readJson2).find((j) => j !== null) ?? null;
   add("user", claudeJson?.mcpServers);
   const projects = claudeJson?.projects;
   if (isObject3(projects) && isObject3(projects[cwd]))
     add("local", projects[cwd].mcpServers);
-  add("project", readJson2(join6(cwd, ".mcp.json"))?.mcpServers);
+  add("project", readJson2(join7(cwd, ".mcp.json"))?.mcpServers);
   return out;
 }
-function desktopServers(home = homedir5(), env = process.env) {
-  const file = process.platform === "darwin" ? join6(home, "Library", "Application Support", "Claude", "claude_desktop_config.json") : process.platform === "win32" ? join6(env.APPDATA ?? join6(home, "AppData", "Roaming"), "Claude", "claude_desktop_config.json") : join6(env.XDG_CONFIG_HOME ?? join6(home, ".config"), "Claude", "claude_desktop_config.json");
+function desktopServers(home = homedir6(), env = process.env) {
+  const file = process.platform === "darwin" ? join7(home, "Library", "Application Support", "Claude", "claude_desktop_config.json") : process.platform === "win32" ? join7(env.APPDATA ?? join7(home, "AppData", "Roaming"), "Claude", "claude_desktop_config.json") : join7(env.XDG_CONFIG_HOME ?? join7(home, ".config"), "Claude", "claude_desktop_config.json");
   const servers = readJson2(file)?.mcpServers;
   if (!isObject3(servers))
     return [];
   return Object.entries(servers).flatMap(([name, entry]) => isObject3(entry) ? [{ scope: "desktop", name, entry }] : []);
 }
-var seenFile = (home) => join6(home, ".skilltotal", "hook-seen.json");
-var fingerprint = (text) => createHash2("sha256").update(text).digest("hex").slice(0, 32);
-function readSeen(home = homedir5()) {
+var seenFile = (home) => join7(home, ".skilltotal", "hook-seen.json");
+var fingerprint = (text) => createHash3("sha256").update(text).digest("hex").slice(0, 32);
+function readSeen(home = homedir6()) {
   const j = readJson2(seenFile(home));
   return Array.isArray(j?.seen) ? new Set(j.seen.filter((s) => typeof s === "string")) : null;
 }
-function writeSeen(seen, home = homedir5()) {
+function writeSeen(seen, home = homedir6()) {
   try {
-    mkdirSync2(join6(home, ".skilltotal"), { recursive: true, mode: 448 });
-    writeFileSync2(seenFile(home), JSON.stringify({ seen: [...seen].sort() }), { mode: 384 });
+    mkdirSync3(join7(home, ".skilltotal"), { recursive: true, mode: 448 });
+    writeFileSync3(seenFile(home), JSON.stringify({ seen: [...seen].sort() }), { mode: 384 });
   } catch {}
 }
 
@@ -4284,8 +4342,8 @@ function checksFor(targets, ctx) {
 
 // packages/agent-hook/src/skill-locks.ts
 import { readFileSync as readFileSync7, statSync as statSync2 } from "node:fs";
-import { homedir as homedir6 } from "node:os";
-import { basename as basename3, dirname as dirname3, join as join7 } from "node:path";
+import { homedir as homedir7 } from "node:os";
+import { basename as basename3, dirname as dirname4, join as join8 } from "node:path";
 var LOCK_MAX_BYTES = 5 * 1024 * 1024;
 function entriesOf(path) {
   try {
@@ -4299,17 +4357,17 @@ function entriesOf(path) {
 }
 function lockPaths(cwd, home, env) {
   const paths = [];
-  for (let d = cwd;; d = dirname3(d)) {
-    paths.push(join7(d, "skills-lock.json"));
-    if (dirname3(d) === d)
+  for (let d = cwd;; d = dirname4(d)) {
+    paths.push(join8(d, "skills-lock.json"));
+    if (dirname4(d) === d)
       break;
   }
   if (env.XDG_STATE_HOME)
-    paths.push(join7(env.XDG_STATE_HOME, "skills", ".skill-lock.json"));
-  paths.push(join7(home, ".agents", ".skill-lock.json"));
+    paths.push(join8(env.XDG_STATE_HOME, "skills", ".skill-lock.json"));
+  paths.push(join8(home, ".agents", ".skill-lock.json"));
   return paths;
 }
-function skillSites(cwd, home = homedir6(), env = process.env) {
+function skillSites(cwd, home = homedir7(), env = process.env) {
   const locks = lockPaths(cwd, home, env).map(entriesOf);
   return (dir) => {
     const name = basename3(dir);
@@ -4388,7 +4446,7 @@ async function beforeSkill(input, deps) {
     return { systemMessage: line };
   }
   const candidates = [...byName?.addon ? [byName.addon] : [], ...byName?.matches ?? []].filter((a) => a.name.toLowerCase() === skill.displayName.toLowerCase());
-  const scan = scanThisCopy(dir, input.cwd ?? process.cwd(), deps.home ?? homedir7());
+  const scan = scanThisCopy(dir, input.cwd ?? process.cwd(), deps.home ?? homedir8());
   if (candidates.length) {
     const a = candidates.find((c) => c.verdict === "malicious") ?? [...candidates].sort((x, y) => RANK[y.decision] - RANK[x.decision])[0];
     const line = `${ICON.unknown} SkillTotal: this copy of ${name} has no report yet. ` + `A skill with the same name in ${where(a)} is ${label(a)} · ${a.reportUrl}`;
@@ -4694,7 +4752,7 @@ Don't run these or use them without telling the user what SkillTotal found.`
 }
 var ON_LINE = "SkillTotal is on: each skill is checked before it runs, and installs (skills, MCP servers, plugins) before they start.";
 async function anonymousStart(skills, extras, sites, deps) {
-  const home = deps.home ?? homedir7();
+  const home = deps.home ?? homedir8();
   const seen = readSeen(home);
   const fresh = seen ? extras.filter((i) => i.seenAs && !seen.has(i.seenAs) && i.check.query !== null).slice(0, ANONYMOUS_BATCH_MAX) : [];
   const first = skills.find((s) => s.hash !== null);
@@ -4741,7 +4799,7 @@ function inventory(cwd, skills, deps) {
       name: named(s.name)
     })),
     ...enabledInstalledPlugins(cwd, deps.home, deps.env).map((p) => {
-      const where2 = pluginWhere(p.plugin, p.marketplace, deps.home ?? homedir7(), deps.env ?? process.env);
+      const where2 = pluginWhere(p.plugin, p.marketplace, deps.home ?? homedir8(), deps.env ?? process.env);
       const place = "url" in where2 ? placeOf(where2.url) : undefined;
       return { type: "plugin", name: named(p.plugin), ...place ? { place } : {} };
     })
@@ -4776,7 +4834,7 @@ async function checkAtStart(cwd, skills, extras, deps) {
   const items = [...skills.map(skillItem), ...extras, ...sites];
   if (!items.length)
     return null;
-  const home = deps.home ?? homedir7();
+  const home = deps.home ?? homedir8();
   const seen = readSeen(home);
   let out;
   try {
@@ -4902,7 +4960,7 @@ async function main() {
   const device = once(() => deviceId());
   const base = apiOptions(process.env);
   const keys = deviceKeys({
-    home: homedir8(),
+    home: homedir9(),
     deviceId: device,
     configured: Boolean(base.apiKey),
     baseUrl: base.baseUrl,

@@ -51,6 +51,7 @@ Claude Code then asks for an API key: skip it, or make one at skilltotal.com/acc
 | Setting | Default | |
 |---|---|---|
 | `api_key` option (`/plugin configure skilltotal`) | none | Your API key, optional. It's kept in the system keychain, reaches the hook as `CLAUDE_PLUGIN_OPTION_API_KEY` and the MCP server as `Authorization: Bearer` |
+| `pair` option, shown as "Install code (leave empty)" | none | An install code from skilltotal.com, set by the install line copied there (`--config pair=CODE`, Claude Code 2.1.147 and later). It goes with the first check that SkillTotal counts, so it can tell where the install started, and is never sent again, or from CI. Leave it empty when you set the plugin up by hand |
 | `SKILLTOTAL_SITE_URL` | the API's host without `api.` | Where the "make a key" link points |
 | `SKILLTOTAL_API_URL` | `https://api.skilltotal.com` | Points the hook at a local stack: `http://127.0.0.1:4300`. The MCP server always uses `https://api.skilltotal.com/mcp`, since Claude's plugin directory takes only a fixed `https://` address there |
 | `SKILLTOTAL_TIMEOUT_MS` | `4000` | Per lookup |
