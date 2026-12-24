@@ -378,6 +378,7 @@ var common_default = {
       subagent: "Sub-agent"
     },
     mcpCustomCommand: "MCP servers started with a custom command",
+    notPicked: "Not scanned: the scan that found it left it out.",
     notScanned: "Scanning {types} is available with AIR Enterprise.",
     notScannedCi: "Not scanned: scanning {types} is available with AIR Enterprise. Listed only; no scan used.",
     notScannedPublic: "Not scanned: public scans don't read this type of add-on.",
