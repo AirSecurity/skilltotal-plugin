@@ -55,6 +55,16 @@ function isSecretKind(value) {
 // packages/contracts/src/problem-codes.ts
 var WAITLIST_PROBLEM_CODE = "waitlist";
 
+// packages/contracts/src/analytics.ts
+var CLIENT_HEADER = "x-skilltotal-client";
+var PLUGIN_CLIENT = "claude-plugin";
+var PLUGIN_USER_AGENT = "skilltotal-claude-plugin";
+var CLI_CLIENT = "cli";
+var CLIENT_HEADER_VALUES = {
+  [PLUGIN_CLIENT]: "claude-plugin",
+  [CLI_CLIENT]: "cli"
+};
+
 // packages/contracts/src/install-clients.ts
 var SITE_ORIGIN = "https://skilltotal.com";
 var MCP_URL = "https://api.skilltotal.com/mcp";
@@ -611,16 +621,6 @@ function shownLabel(verdict, wording = DEFAULT_WORDING) {
   return VERDICT_WORDS[wording][shownVerdict(verdict)].label;
 }
 var CHECKED_WORDS = checkedWords();
-
-// packages/contracts/src/analytics.ts
-var CLIENT_HEADER = "x-skilltotal-client";
-var PLUGIN_CLIENT = "claude-plugin";
-var PLUGIN_USER_AGENT = "skilltotal-claude-plugin";
-var CLI_CLIENT = "cli";
-var CLIENT_HEADER_VALUES = {
-  [PLUGIN_CLIENT]: "claude-plugin",
-  [CLI_CLIENT]: "cli"
-};
 
 // packages/contracts/src/strings.ts
 function trimEndChars(s, chars) {
