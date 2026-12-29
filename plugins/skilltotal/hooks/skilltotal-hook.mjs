@@ -1113,6 +1113,78 @@ import { readdirSync, readFileSync as readFileSync4, statSync } from "node:fs";
 import { homedir as homedir3 } from "node:os";
 import { dirname as dirname3, join as join4 } from "node:path";
 
+// packages/ingest/src/mac-metadata.ts
+var FREE_BYTES = 8 + 8 + 5;
+var latin1 = (b) => Array.from(b, (c) => String.fromCharCode(c)).join("");
+var bytesOf = (s) => Uint8Array.from(s, (c) => c.charCodeAt(0));
+var APPS = [
+  "",
+  "AirDrop",
+  "Arc",
+  "Archive\\x20Utility",
+  "Brave\\x20Browser",
+  "Chromium",
+  "Discord",
+  "Feishu",
+  "Finder",
+  "Firefox",
+  "Google\\x20Chrome",
+  "Homebrew\\x20Cask",
+  "Lark",
+  "Mail",
+  "Messages",
+  "Microsoft\\x20Edge",
+  "Microsoft\\x20Outlook",
+  "Microsoft\\x20Teams",
+  "Opera",
+  "Safari",
+  "Slack",
+  "Telegram",
+  "Vivaldi",
+  "WeChat",
+  "WhatsApp",
+  "sharingd"
+].map((a) => a.replaceAll("\\", "\\\\"));
+var QUARANTINE = new RegExp(`^(?:q/)?[0-9a-f]{4};[0-9a-f]{8};(?:${APPS.join("|")});(?:[0-9A-F]{8}(?:-[0-9A-F]{4}){3}-[0-9A-F]{12})?\\0?$`);
+var ENCODINGS = [
+  "utf-8;134217984",
+  "UTF-8;134217984",
+  "utf-16;256",
+  "UTF-16;256",
+  "us-ascii;1536",
+  "US-ASCII;1536",
+  "iso-8859-1;513",
+  "ISO-8859-1;513",
+  "windows-1252;1280",
+  "macintosh;0",
+  "MACINTOSH;0"
+];
+var uint32 = (b, at) => new DataView(b.buffer, b.byteOffset, b.byteLength).getUint32(at, true);
+var isDate = (seconds) => seconds > 978307200 && seconds < 4102444800;
+var ATTRIBUTES = {
+  "com.apple.quarantine": (v) => QUARANTINE.test(latin1(v)),
+  "com.apple.provenance": (v) => v.length === 11 && v[0] === 1 && v[1] === 2 && v[2] === 0,
+  "com.apple.TextEncoding": (v) => ENCODINGS.includes(latin1(v)),
+  "com.apple.lastuseddate#PS": (v) => v.length === 16 && isDate(uint32(v, 0)) && uint32(v, 4) === 0 && uint32(v, 8) < 1e9 && uint32(v, 12) === 0
+};
+var TEXT_VALUES = new Set(["com.apple.quarantine", "com.apple.TextEncoding"]);
+var CREATORS = ["\x00\x00\x00\x00", "ttxt", "MACS", "sfri", "MSWD"];
+var FORK_WORDS = "This resource fork intentionally left blank   ";
+var FORK_HEADER = "\x00\x00\x01\x00\x00\x00\x01\x00\x00\x00\x00\x00\x00\x00\x00\x1E";
+var BLANK_FORK = bytesOf(`${FORK_HEADER}${FORK_WORDS.padEnd(240, "\x00")}${FORK_HEADER}${"\x00".repeat(8)}\x00\x1C\x00\x1Eÿÿ`);
+var FILLER = "Mac OS X        ";
+var EXPECTED = [
+  FORK_WORDS,
+  ...ENCODINGS,
+  ...Object.keys(ATTRIBUTES),
+  FILLER,
+  "TEXT",
+  "utxt",
+  "ATTR",
+  ...CREATORS.slice(1)
+].map((s) => s.replace(/[.*+?^${}()|[\]\\]/g, "\\$&")).sort((a, b) => b.length - a.length);
+var EXPECTED_TEXT = new RegExp(`${QUARANTINE.source.slice(1, -"\\0?$".length)}|${EXPECTED.join("|")}`, "g");
+
 // packages/ingest/src/secrets.ts
 var PREFIXED = [
   { kind: "openai_key", prefix: "sk[-_]", tail: "[A-Za-z0-9_-]{20,}", guarded: true, needsDigit: true },
