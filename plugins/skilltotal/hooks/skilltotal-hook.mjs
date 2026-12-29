@@ -1083,7 +1083,7 @@ import { homedir as homedir4 } from "node:os";
 import { join as join5 } from "node:path";
 
 // packages/agent-hook/src/skills.ts
-import { closeSync, openSync, readdirSync, readFileSync as readFileSync3, readSync, statSync } from "node:fs";
+import { readdirSync, readFileSync as readFileSync3, statSync } from "node:fs";
 import { homedir as homedir3 } from "node:os";
 import { dirname as dirname3, join as join4, relative, sep } from "node:path";
 
@@ -2110,6 +2110,311 @@ var WELL_KNOWN_SERVERS = [
   { name: "mongodb", packages: ["mongodb-mcp-server"] }
 ];
 
+// packages/ingest/src/limits.ts
+var UPLOAD_LIMITS = {
+  maxBytes: 50 * 1024 * 1024,
+  maxFiles: 2000,
+  entriesPerFile: 8,
+  maxPathLength: 512,
+  maxPathDepth: 32
+};
+var maxEntries = (limits) => limits.maxFiles * limits.entriesPerFile;
+
+class IngestError extends Error {
+  code;
+  constructor(code, detail) {
+    super(detail);
+    this.name = "IngestError";
+    this.code = code;
+  }
+}
+
+// packages/ingest/src/paths.ts
+var MAX_LINK_TARGET = 4096;
+function normalizeUploadPath(raw) {
+  let p = raw.replace(/\\/g, "/");
+  while (p.startsWith("./"))
+    p = p.slice(2);
+  return p;
+}
+function endsWithDotOrSpace(s) {
+  return s.endsWith(".") || s.endsWith(" ");
+}
+var CONTROL_CHARACTER = /[\u0000-\u001f\u007f]/;
+var lastSegment = (p) => p.slice(p.lastIndexOf("/") + 1);
+function isFinderIcon(segment) {
+  if (!segment.endsWith("\r"))
+    return false;
+  const lower = segment.toLowerCase();
+  return lower === "icon\r" || lower === "._icon\r";
+}
+function isFinderIconPath(p) {
+  const slash = p.lastIndexOf("/") + 1;
+  return isFinderIcon(p.slice(slash)) && !CONTROL_CHARACTER.test(p.slice(0, slash));
+}
+var isEmptyOnlyFinderIcon = (p) => lastSegment(p).toLowerCase() === "icon\r";
+var LOWER_MASK = 32;
+var SUPERSCRIPT_DIGITS = [185, 178, 179];
+function equalsIgnoreCase(s, end, lowerName) {
+  if (end !== lowerName.length)
+    return false;
+  for (let i = 0;i < end; i++)
+    if ((s.charCodeAt(i) | LOWER_MASK) !== lowerName.charCodeAt(i))
+      return false;
+  return true;
+}
+function isWindowsDeviceName(s) {
+  let end = s.indexOf(".");
+  if (end === -1)
+    end = s.length;
+  while (end > 3 && s.charCodeAt(end - 1) === 32)
+    end--;
+  if (end === 3)
+    return equalsIgnoreCase(s, end, "con") || equalsIgnoreCase(s, end, "prn") || equalsIgnoreCase(s, end, "aux") || equalsIgnoreCase(s, end, "nul");
+  if (end === 4) {
+    const digit = s.charCodeAt(3);
+    const numbered = digit >= 48 && digit <= 57 || SUPERSCRIPT_DIGITS.includes(digit);
+    if (!numbered)
+      return false;
+    const a = s.charCodeAt(0) | LOWER_MASK;
+    const b = s.charCodeAt(1) | LOWER_MASK;
+    const c = s.charCodeAt(2) | LOWER_MASK;
+    return a === 99 && b === 111 && c === 109 || a === 108 && b === 112 && c === 116;
+  }
+  return equalsIgnoreCase(s, end, "conin$") || equalsIgnoreCase(s, end, "conout$");
+}
+function hasShortNameTilde(s) {
+  for (let i = s.indexOf("~");i !== -1; i = s.indexOf("~", i + 1)) {
+    let j = i + 1;
+    while (j < s.length && s.charCodeAt(j) >= 48 && s.charCodeAt(j) <= 57)
+      j++;
+    if (j > i + 1 && (j === s.length || s.charCodeAt(j) === 46))
+      return true;
+  }
+  return false;
+}
+var DRIVE_LETTER = /^[A-Za-z]:/;
+function isSafeUploadPath(p, limits) {
+  if (!p || p.length > limits.maxPathLength || p.startsWith("/") || DRIVE_LETTER.test(p))
+    return false;
+  if (p.includes(":$"))
+    return false;
+  if (CONTROL_CHARACTER.test(p) && !isFinderIconPath(p))
+    return false;
+  const segments = p.split("/");
+  if (segments.length > limits.maxPathDepth)
+    return false;
+  const last = segments.length - 1;
+  return segments.every((s, i) => s !== "" && s !== "." && s !== ".." && !isWindowsDeviceName(s) && !hasShortNameTilde(s) && (!endsWithDotOrSpace(s) || i === last && s.startsWith("._")));
+}
+function isLitterPath(p) {
+  const segments = p.toLowerCase().split("/");
+  const base = segments[segments.length - 1] ?? "";
+  return segments.includes(".git") || base === ".ds_store" || base === "thumbs.db" || base === "icon\r";
+}
+var isMacName = (path) => lastSegment(path).startsWith("._");
+var inMacFolder = (path) => /^__macosx(?:\/|$)/i.test(path);
+var namesMacFolder = (bytes) => /__macosx/i.test(new TextDecoder("latin1").decode(bytes));
+var PACKED = /\.(?:skill|zip)$/i;
+function withoutMacFolder(bundle, known = []) {
+  const files = bundle.files.filter((f) => !inMacFolder(f.path));
+  const mac = bundle.files.filter((f) => inMacFolder(f.path));
+  if (!mac.length || bundle.skipped.some((s) => inMacFolder(s.path)))
+    return bundle;
+  const there = new Set;
+  for (const p of [...files.map((f) => f.path), ...bundle.skipped.map((s) => s.path), ...known]) {
+    if (inMacFolder(p))
+      continue;
+    let at = pathKey(trimEndChars(p, "/"));
+    while (at && !there.has(at)) {
+      there.add(at);
+      at = at.slice(0, Math.max(0, at.lastIndexOf("/")));
+    }
+  }
+  const beside = (path) => {
+    const rest = path.slice(path.indexOf("/") + 1);
+    const name = rest.lastIndexOf("/") + 1;
+    return isMacName(rest) && there.has(pathKey(rest.slice(0, name) + rest.slice(name + 2)));
+  };
+  if (!mac.every((f) => beside(f.path)))
+    return bundle;
+  const links = bundle.links ?? [];
+  const skills = files.filter((f) => /(?:^|\/)SKILL\.md$/i.test(f.path)).map((f) => f.path.slice(0, -8));
+  const packed = (path) => PACKED.test(path) && !skills.some((dir) => path.startsWith(dir));
+  if (files.some((f) => packed(f.path) || namesMacFolder(f.bytes)))
+    return bundle;
+  if (links.some((l) => /__macosx/i.test(l.target)))
+    return bundle;
+  return { ...bundle, files, skipped: [...bundle.skipped, { path: "__MACOSX", kind: "mac_name" }] };
+}
+var STRUCTURAL_ROOTS = new Set(["skills", "agents", "commands", "hooks", "plugins", "rules"]);
+function stripCommonRoot(allFiles, allSkipped = [], allLinks = [], known) {
+  const whole = {
+    files: allFiles,
+    skipped: allSkipped,
+    rootName: null,
+    ...allLinks.length ? { links: allLinks } : {}
+  };
+  const { files, skipped: listed, links = [] } = known ? withoutMacFolder(whole, known) : whole;
+  const mac = listed.filter((s) => s.kind === "mac_name");
+  const skipped = listed.filter((s) => s.kind !== "mac_name");
+  const first = files[0]?.path.split("/")[0];
+  if (!first || first.startsWith(".") || STRUCTURAL_ROOTS.has(first.toLowerCase()))
+    return whole;
+  const prefix = `${first}/`;
+  if (![...files, ...skipped].every((e) => e.path.startsWith(prefix)))
+    return whole;
+  return {
+    files: files.map((f) => ({ ...f, path: f.path.slice(prefix.length) })),
+    skipped: [...skipped.map((s) => ({ path: s.path.slice(prefix.length), kind: s.kind })), ...mac],
+    rootName: first,
+    ...files.length < allFiles.length ? { kept: whole } : {},
+    ...links.length ? { links: links.map((l) => ({ ...l, path: l.path.slice(prefix.length) })) } : {}
+  };
+}
+var FOLD = new Map([
+  ["µ", "μ"],
+  ["ı", "i"],
+  ["ſ", "s"],
+  ["ͅ", "ι"],
+  ["ς", "σ"],
+  ["ϐ", "β"],
+  ["ϑ", "θ"],
+  ["ϕ", "φ"],
+  ["ϖ", "π"],
+  ["ϰ", "κ"],
+  ["ϱ", "ρ"],
+  ["ϵ", "ε"],
+  ["ᲀ", "в"],
+  ["ᲁ", "д"],
+  ["ᲂ", "о"],
+  ["ᲃ", "с"],
+  ["ᲄ", "т"],
+  ["ᲅ", "т"],
+  ["ᲆ", "ъ"],
+  ["ᲇ", "ѣ"],
+  ["ᲈ", "ꙋ"],
+  ["ẛ", "ṡ"],
+  ["ι", "ι"]
+]);
+var FOLD_RE = new RegExp(`[${[...FOLD.keys()].join("")}]`, "gu");
+function withoutTrailingDotsOfAppleDouble(path) {
+  if (!endsWithDotOrSpace(path) || !path.startsWith("._", path.lastIndexOf("/") + 1))
+    return path;
+  let end = path.length;
+  while (end > 0 && (path[end - 1] === "." || path[end - 1] === " "))
+    end--;
+  return path.slice(0, end);
+}
+function pathKey(path) {
+  let lower = withoutTrailingDotsOfAppleDouble(path.normalize("NFC").toLowerCase());
+  if (lower.endsWith("\r"))
+    lower = `${lower.slice(0, -1)}_`;
+  if (!/[^\u0000-\u007f]/.test(lower))
+    return lower;
+  return lower.replace(FOLD_RE, (c) => FOLD.get(c) ?? c).normalize("NFC");
+}
+
+class BundleBuilder {
+  limits;
+  files = [];
+  skipped = [];
+  links = [];
+  entries = new Map;
+  seen = 0;
+  metaSeen = 0;
+  own = { count: 0, total: 0 };
+  mac = { count: 0, total: 0 };
+  openedPaths = [];
+  constructor(limits) {
+    this.limits = limits;
+  }
+  admit(rawPath, declaredSize) {
+    return this.place(rawPath, declaredSize).path;
+  }
+  add(path, bytes, mode) {
+    this.files.push(mode ? { path, bytes, mode } : { path, bytes });
+  }
+  dir(rawPath) {
+    this.countEntry();
+    const trimmed = trimEndChars(normalizeUploadPath(rawPath), "/");
+    if (trimmed === "" || trimmed === ".")
+      return;
+    if (isFinderIcon(lastSegment(trimmed)))
+      throw new IngestError("unsupported_file", `unsafe path: ${rawPath}`);
+    const path = this.safePath(trimmed);
+    this.entries.set(`${pathKey(path)}/`, `${path}/`);
+  }
+  skip(rawPath, kind, target) {
+    const { path } = this.place(rawPath, 0);
+    if (path === null)
+      return;
+    this.skipped.push({ path, kind });
+    if (kind === "link" && target !== undefined && target.length <= MAX_LINK_TARGET && !target.includes("\x00"))
+      this.links.push({ path, target });
+  }
+  checkNesting() {
+    const keys = Array.from(this.entries.keys(), (k) => k.replaceAll("/", "\x00")).sort();
+    for (let i = 1;i < keys.length; i++) {
+      const k = keys[i - 1];
+      const next = keys[i];
+      if (!k.endsWith("\x00") && next.charCodeAt(k.length) === 0 && next.startsWith(k))
+        throw new IngestError("unsupported_file", `under a file, link or special entry: ${this.entries.get(next.replaceAll("\x00", "/"))}`);
+    }
+  }
+  place(rawPath, declaredSize) {
+    this.countEntry();
+    const path = this.safePath(rawPath);
+    const key = pathKey(path);
+    if (this.entries.has(key))
+      throw new IngestError("unsupported_file", `duplicate path: ${rawPath}`);
+    this.entries.set(key, path);
+    if (declaredSize !== 0 && isEmptyOnlyFinderIcon(path))
+      throw new IngestError("unsupported_file", `Icon file that holds data: ${rawPath}`);
+    if (isLitterPath(path))
+      return { path: null, key };
+    const tally = inMacFolder(path) ? this.mac : this.own;
+    tally.count++;
+    tally.total += declaredSize;
+    this.checkLimits(tally);
+    return { path, key };
+  }
+  checkLimits({ count, total }) {
+    if (count > this.limits.maxFiles)
+      throw new IngestError("too_large", `more than ${this.limits.maxFiles} files`);
+    if (total > this.limits.maxBytes)
+      throw new IngestError("too_large", `more than ${this.limits.maxBytes} bytes unpacked`);
+  }
+  countMeta() {
+    const cap = 2 * maxEntries(this.limits) + 1;
+    if (++this.metaSeen > cap)
+      throw new IngestError("too_large", `more than ${cap} extended headers`);
+  }
+  countEntry() {
+    if (++this.seen > maxEntries(this.limits))
+      throw new IngestError("too_large", `more than ${maxEntries(this.limits)} entries`);
+  }
+  safePath(rawPath) {
+    const path = normalizeUploadPath(rawPath);
+    if (!isSafeUploadPath(path, this.limits))
+      throw new IngestError("unsupported_file", `unsafe path: ${rawPath}`);
+    return path;
+  }
+  opened(path) {
+    this.openedPaths.push(path);
+  }
+  finish(as = "upload") {
+    this.checkNesting();
+    if (this.files.length === 0)
+      throw new IngestError("no_addons_upload", "no files");
+    const known = as === "upload" ? [...this.entries.values(), ...this.openedPaths] : undefined;
+    const bundle = as === "stored" ? { files: this.files, skipped: this.skipped, rootName: null } : stripCommonRoot(this.files, this.skipped, this.links, known);
+    if (bundle.files.some((f) => inMacFolder(f.path)))
+      this.checkLimits({ count: this.own.count + this.mac.count, total: this.own.total + this.mac.total });
+    return bundle;
+  }
+}
+
 // packages/ingest/src/discover.ts
 var LAUNCH = new Set(LAUNCH_SCAN_TYPES);
 var MAX_READ_BYTES = 1024 * 1024;
@@ -2676,253 +2981,6 @@ var fetch_policy_default = {
   ]
 };
 
-// packages/ingest/src/limits.ts
-var UPLOAD_LIMITS = {
-  maxBytes: 50 * 1024 * 1024,
-  maxFiles: 2000,
-  entriesPerFile: 8,
-  maxPathLength: 512,
-  maxPathDepth: 32
-};
-var maxEntries = (limits) => limits.maxFiles * limits.entriesPerFile;
-
-class IngestError extends Error {
-  code;
-  constructor(code, detail) {
-    super(detail);
-    this.name = "IngestError";
-    this.code = code;
-  }
-}
-// packages/ingest/src/paths.ts
-var MAX_LINK_TARGET = 4096;
-function normalizeUploadPath(raw) {
-  let p = raw.replace(/\\/g, "/");
-  while (p.startsWith("./"))
-    p = p.slice(2);
-  return p;
-}
-function endsWithDotOrSpace(s) {
-  return s.endsWith(".") || s.endsWith(" ");
-}
-var CONTROL_CHARACTER = /[\u0000-\u001f\u007f]/;
-var lastSegment = (p) => p.slice(p.lastIndexOf("/") + 1);
-function isFinderIcon(segment) {
-  if (!segment.endsWith("\r"))
-    return false;
-  const lower = segment.toLowerCase();
-  return lower === "icon\r" || lower === "._icon\r";
-}
-function isFinderIconPath(p) {
-  const slash = p.lastIndexOf("/") + 1;
-  return isFinderIcon(p.slice(slash)) && !CONTROL_CHARACTER.test(p.slice(0, slash));
-}
-var isEmptyOnlyFinderIcon = (p) => lastSegment(p).toLowerCase() === "icon\r";
-var LOWER_MASK = 32;
-var SUPERSCRIPT_DIGITS = [185, 178, 179];
-function equalsIgnoreCase(s, end, lowerName) {
-  if (end !== lowerName.length)
-    return false;
-  for (let i = 0;i < end; i++)
-    if ((s.charCodeAt(i) | LOWER_MASK) !== lowerName.charCodeAt(i))
-      return false;
-  return true;
-}
-function isWindowsDeviceName(s) {
-  let end = s.indexOf(".");
-  if (end === -1)
-    end = s.length;
-  while (end > 3 && s.charCodeAt(end - 1) === 32)
-    end--;
-  if (end === 3)
-    return equalsIgnoreCase(s, end, "con") || equalsIgnoreCase(s, end, "prn") || equalsIgnoreCase(s, end, "aux") || equalsIgnoreCase(s, end, "nul");
-  if (end === 4) {
-    const digit = s.charCodeAt(3);
-    const numbered = digit >= 48 && digit <= 57 || SUPERSCRIPT_DIGITS.includes(digit);
-    if (!numbered)
-      return false;
-    const a = s.charCodeAt(0) | LOWER_MASK;
-    const b = s.charCodeAt(1) | LOWER_MASK;
-    const c = s.charCodeAt(2) | LOWER_MASK;
-    return a === 99 && b === 111 && c === 109 || a === 108 && b === 112 && c === 116;
-  }
-  return equalsIgnoreCase(s, end, "conin$") || equalsIgnoreCase(s, end, "conout$");
-}
-function hasShortNameTilde(s) {
-  for (let i = s.indexOf("~");i !== -1; i = s.indexOf("~", i + 1)) {
-    let j = i + 1;
-    while (j < s.length && s.charCodeAt(j) >= 48 && s.charCodeAt(j) <= 57)
-      j++;
-    if (j > i + 1 && (j === s.length || s.charCodeAt(j) === 46))
-      return true;
-  }
-  return false;
-}
-var DRIVE_LETTER = /^[A-Za-z]:/;
-function isSafeUploadPath(p, limits) {
-  if (!p || p.length > limits.maxPathLength || p.startsWith("/") || DRIVE_LETTER.test(p))
-    return false;
-  if (p.includes(":$"))
-    return false;
-  if (CONTROL_CHARACTER.test(p) && !isFinderIconPath(p))
-    return false;
-  const segments2 = p.split("/");
-  if (segments2.length > limits.maxPathDepth)
-    return false;
-  const last = segments2.length - 1;
-  return segments2.every((s, i) => s !== "" && s !== "." && s !== ".." && !isWindowsDeviceName(s) && !hasShortNameTilde(s) && (!endsWithDotOrSpace(s) || i === last && s.startsWith("._")));
-}
-function isJunkPath(p) {
-  const segments2 = p.toLowerCase().split("/");
-  const base = segments2[segments2.length - 1] ?? "";
-  return segments2.includes("__macosx") || segments2.includes(".git") || base === ".ds_store" || base === "thumbs.db" || isFinderIcon(base) || base.startsWith("._");
-}
-var STRUCTURAL_ROOTS = new Set(["skills", "agents", "commands", "hooks", "plugins", "rules"]);
-function stripCommonRoot(files, skipped = [], links = []) {
-  const withLinks = links.length ? { links } : {};
-  const first = files[0]?.path.split("/")[0];
-  if (!first || first.startsWith(".") || STRUCTURAL_ROOTS.has(first.toLowerCase()))
-    return { files, skipped, rootName: null, ...withLinks };
-  const prefix = `${first}/`;
-  if (![...files, ...skipped].every((e) => e.path.startsWith(prefix)))
-    return { files, skipped, rootName: null, ...withLinks };
-  return {
-    files: files.map((f) => ({ ...f, path: f.path.slice(prefix.length) })),
-    skipped: skipped.map((s) => ({ path: s.path.slice(prefix.length), kind: s.kind })),
-    rootName: first,
-    ...links.length ? { links: links.map((l) => ({ ...l, path: l.path.slice(prefix.length) })) } : {}
-  };
-}
-var FOLD = new Map([
-  ["µ", "μ"],
-  ["ı", "i"],
-  ["ſ", "s"],
-  ["ͅ", "ι"],
-  ["ς", "σ"],
-  ["ϐ", "β"],
-  ["ϑ", "θ"],
-  ["ϕ", "φ"],
-  ["ϖ", "π"],
-  ["ϰ", "κ"],
-  ["ϱ", "ρ"],
-  ["ϵ", "ε"],
-  ["ᲀ", "в"],
-  ["ᲁ", "д"],
-  ["ᲂ", "о"],
-  ["ᲃ", "с"],
-  ["ᲄ", "т"],
-  ["ᲅ", "т"],
-  ["ᲆ", "ъ"],
-  ["ᲇ", "ѣ"],
-  ["ᲈ", "ꙋ"],
-  ["ẛ", "ṡ"],
-  ["ι", "ι"]
-]);
-var FOLD_RE = new RegExp(`[${[...FOLD.keys()].join("")}]`, "gu");
-function withoutTrailingDotsOfAppleDouble(path) {
-  if (!endsWithDotOrSpace(path) || !path.startsWith("._", path.lastIndexOf("/") + 1))
-    return path;
-  let end = path.length;
-  while (end > 0 && (path[end - 1] === "." || path[end - 1] === " "))
-    end--;
-  return path.slice(0, end);
-}
-function pathKey(path) {
-  let lower = withoutTrailingDotsOfAppleDouble(path.normalize("NFC").toLowerCase());
-  if (lower.endsWith("\r"))
-    lower = `${lower.slice(0, -1)}_`;
-  if (!/[^\u0000-\u007f]/.test(lower))
-    return lower;
-  return lower.replace(FOLD_RE, (c) => FOLD.get(c) ?? c).normalize("NFC");
-}
-
-class BundleBuilder {
-  limits;
-  files = [];
-  skipped = [];
-  links = [];
-  entries = new Map;
-  seen = 0;
-  metaSeen = 0;
-  count = 0;
-  total = 0;
-  constructor(limits) {
-    this.limits = limits;
-  }
-  admit(rawPath, declaredSize) {
-    return this.place(rawPath, declaredSize).path;
-  }
-  add(path, bytes, mode) {
-    this.files.push(mode ? { path, bytes, mode } : { path, bytes });
-  }
-  dir(rawPath) {
-    this.countEntry();
-    const trimmed = trimEndChars(normalizeUploadPath(rawPath), "/");
-    if (trimmed === "" || trimmed === ".")
-      return;
-    if (isFinderIcon(lastSegment(trimmed)))
-      throw new IngestError("unsupported_file", `unsafe path: ${rawPath}`);
-    const path = this.safePath(trimmed);
-    this.entries.set(`${pathKey(path)}/`, `${path}/`);
-  }
-  skip(rawPath, kind, target) {
-    const { path } = this.place(rawPath, 0);
-    if (path === null)
-      return;
-    this.skipped.push({ path, kind });
-    if (kind === "link" && target !== undefined && target.length <= MAX_LINK_TARGET && !target.includes("\x00"))
-      this.links.push({ path, target });
-  }
-  checkNesting() {
-    const keys = Array.from(this.entries.keys(), (k) => k.replaceAll("/", "\x00")).sort();
-    for (let i = 1;i < keys.length; i++) {
-      const k = keys[i - 1];
-      const next = keys[i];
-      if (!k.endsWith("\x00") && next.charCodeAt(k.length) === 0 && next.startsWith(k))
-        throw new IngestError("unsupported_file", `under a file, link or special entry: ${this.entries.get(next.replaceAll("\x00", "/"))}`);
-    }
-  }
-  place(rawPath, declaredSize) {
-    this.countEntry();
-    const path = this.safePath(rawPath);
-    const key = pathKey(path);
-    if (this.entries.has(key))
-      throw new IngestError("unsupported_file", `duplicate path: ${rawPath}`);
-    this.entries.set(key, path);
-    if (declaredSize !== 0 && isEmptyOnlyFinderIcon(path))
-      throw new IngestError("unsupported_file", `Icon file that holds data: ${rawPath}`);
-    if (isJunkPath(path))
-      return { path: null, key };
-    if (++this.count > this.limits.maxFiles)
-      throw new IngestError("too_large", `more than ${this.limits.maxFiles} files`);
-    this.total += declaredSize;
-    if (this.total > this.limits.maxBytes)
-      throw new IngestError("too_large", `more than ${this.limits.maxBytes} bytes unpacked`);
-    return { path, key };
-  }
-  countMeta() {
-    const cap = 2 * maxEntries(this.limits) + 1;
-    if (++this.metaSeen > cap)
-      throw new IngestError("too_large", `more than ${cap} extended headers`);
-  }
-  countEntry() {
-    if (++this.seen > maxEntries(this.limits))
-      throw new IngestError("too_large", `more than ${maxEntries(this.limits)} entries`);
-  }
-  safePath(rawPath) {
-    const path = normalizeUploadPath(rawPath);
-    if (!isSafeUploadPath(path, this.limits))
-      throw new IngestError("unsupported_file", `unsafe path: ${rawPath}`);
-    return path;
-  }
-  finish() {
-    this.checkNesting();
-    if (this.files.length === 0)
-      throw new IngestError("no_addons_upload", "no files");
-    return stripCommonRoot(this.files, this.skipped, this.links);
-  }
-}
-
 // packages/ingest/src/browser.ts
 var FETCH_MAX_FILE_BYTES = fetch_policy_default.maxFileBytes;
 
@@ -2970,29 +3028,11 @@ function readSkillMd(dir) {
     return null;
   }
 }
-var APPLE_DOUBLE_MAGIC = [0, 5, 22, 7];
-function isAppleDouble(full) {
-  let fd;
-  try {
-    fd = openSync(full, "r");
-    const head = Buffer.alloc(4);
-    return readSync(fd, head, 0, 4, 0) === 4 && APPLE_DOUBLE_MAGIC.every((b, i) => head[i] === b);
-  } catch {
-    return false;
-  } finally {
-    if (fd !== undefined)
-      closeSync(fd);
-  }
-}
 function isHarmlessJunk(e, full) {
   if (!e.isFile())
     return false;
   const name = e.name.toLowerCase();
-  if (name === ".ds_store")
-    return true;
-  if (name === "icon\r")
-    return statSync(full).size === 0;
-  return name.startsWith("._") && isAppleDouble(full);
+  return name === ".ds_store" || name === "icon\r" && statSync(full).size === 0;
 }
 function folderFiles(dir) {
   const files = [];
@@ -3001,7 +3041,7 @@ function folderFiles(dir) {
     for (const e of readdirSync(d, { withFileTypes: true })) {
       const full = join4(d, e.name);
       const rel = relative(dir, full).split(sep).join("/");
-      if (isJunkPath(rel)) {
+      if (isLitterPath(rel)) {
         if (isHarmlessJunk(e, full))
           continue;
         return false;
