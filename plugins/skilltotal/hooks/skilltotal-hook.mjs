@@ -1101,17 +1101,17 @@ function syncClient(o) {
 
 // packages/agent-hook/src/hook.ts
 import { homedir as homedir8 } from "node:os";
-import { isAbsolute as isAbsolute2, relative as relative3, sep as sep3 } from "node:path";
+import { isAbsolute as isAbsolute2, relative as relative2, sep as sep2 } from "node:path";
 
 // packages/agent-hook/src/airctl.ts
-import { readFileSync as readFileSync4 } from "node:fs";
+import { readFileSync as readFileSync5 } from "node:fs";
 import { homedir as homedir4 } from "node:os";
 import { join as join5 } from "node:path";
 
 // packages/agent-hook/src/skills.ts
-import { readdirSync, readFileSync as readFileSync3, statSync } from "node:fs";
+import { readdirSync, readFileSync as readFileSync4, statSync } from "node:fs";
 import { homedir as homedir3 } from "node:os";
-import { dirname as dirname3, join as join4, relative, sep } from "node:path";
+import { dirname as dirname3, join as join4 } from "node:path";
 
 // packages/ingest/src/secrets.ts
 var PREFIXED = [
@@ -3031,9 +3031,283 @@ function identityOfBlobs(files) {
 }
 var NO_MCP = new Map;
 
+// packages/agent-hook/src/litter.ts
+var u32 = (b, at2) => new DataView(b.buffer, b.byteOffset, b.byteLength).getUint32(at2);
+function isDsStore(b) {
+  if (b.byteLength < 44 || u32(b, 0) !== 1 || u32(b, 4) !== 1114989617)
+    return false;
+  const at2 = u32(b, 8) + 4;
+  if (at2 - 4 !== u32(b, 16) || at2 + 8 > b.byteLength)
+    return false;
+  let end = at2 + u32(b, 12);
+  const blocks = u32(b, at2);
+  if (blocks > 1024 || at2 + 8 + 4 * blocks > b.byteLength)
+    return false;
+  for (let i = 0;i < blocks; i++) {
+    const block = u32(b, at2 + 8 + 4 * i);
+    if (block)
+      end = Math.max(end, block - block % 32 + 4 + 2 ** (block % 32));
+  }
+  return end === b.byteLength;
+}
+var LITTER_MAX = 1024 * 1024;
+function isWhatItSays(path, bytes) {
+  if (!bytes.byteLength)
+    return true;
+  if (bytes.byteLength > LITTER_MAX)
+    return false;
+  const name = path.slice(path.lastIndexOf("/") + 1).toLowerCase();
+  if (name === ".ds_store")
+    return isDsStore(bytes);
+  return name === "thumbs.db" && bytes.byteLength >= 512 && u32(bytes, 0) === 3503231456;
+}
+var IGNORES = /(?:^|\/)\.\w*ignore$/i;
+var PROGRAMS = new Set(("bash sh zsh dash ksh source python python2 python3 node deno bun ruby perl php osascript eval exec " + "cat head tail sed awk dd xxd od base64 strings tr cut gunzip zcat openssl tar cp mv ln chmod").split(" "));
+var CALLS = /(?:^|[^\w])(?:open|read\w*|exec\w*|spawn\w*|system|popen|run|call|source|import|require|load\w*|createReadStream)$/i;
+var SENDS = /(?:^|[^\w'])(?:read|open|follow|run|execute|source|load)(?: (?:the|and|its|file|from|in))*[ :]*$/i;
+var NOT = /(?:n't|not|never) \w+(?: (?:the|its|file))*[ :]*$/i;
+function matches(pattern, name) {
+  let at2 = new Set([0]);
+  for (let i = 0;i < pattern.length; i++) {
+    const c = pattern[i];
+    const next = new Set;
+    const close = c === "[" ? pattern.indexOf("]", i + 2) : -1;
+    if (c === "*")
+      for (let n = Math.min(...at2);n <= name.length; n++)
+        next.add(n);
+    else
+      for (const n of at2)
+        if (n < name.length && (c === "?" || close > 0 || c === name[n]))
+          next.add(n + 1);
+    if (close > 0)
+      i = close;
+    if (!next.size)
+      return false;
+    at2 = next;
+  }
+  return at2.has(name.length);
+}
+var PATTERN_MAX = 64;
+function isIt(word, name, patternsOnly) {
+  const base = word.slice(word.lastIndexOf("/") + 1).replace(/[.:]$/, "");
+  if (!/[*?[]/.test(base))
+    return !patternsOnly && base === name;
+  if (name.startsWith(".") ? !base.startsWith(".") : !/[a-z]/.test(base))
+    return false;
+  return base.length > PATTERN_MAX || matches(base, name);
+}
+var isProgram = (w) => PROGRAMS.has(w.slice(w.lastIndexOf("/") + 1));
+var NEAR = 80;
+var PIECE = /[^\s"'`(){}<>|;&,=]+|[()|<]/g;
+function usesIt(command, said, isName) {
+  let program = false;
+  let leavesOut = false;
+  let words = 0;
+  const calls = [];
+  let openCalls = 0;
+  let greps = false;
+  let inverted = false;
+  let waiting = false;
+  let handsOn = false;
+  let last = "";
+  for (const m of command.matchAll(PIECE)) {
+    const w = m[0];
+    const at2 = m.index;
+    if (w === "(") {
+      const call = CALLS.test(command.slice(Math.max(0, at2 - 40), at2));
+      calls.push(call);
+      if (call)
+        openCalls++;
+    } else if (w === ")") {
+      if (calls.pop())
+        openCalls--;
+    } else if (w === "|") {
+      program = false;
+      leavesOut = false;
+      words = 0;
+    } else if (w !== "<") {
+      if (isName(w)) {
+        if (last === "<" || openCalls > 0 || program && !leavesOut)
+          return true;
+        const near = command.slice(Math.max(0, at2 - NEAR), at2);
+        const before = near.trim() || at2 > NEAR ? near : said.slice(-NEAR);
+        if (SENDS.test(before) && !NOT.test(before))
+          return true;
+        if (!inverted)
+          waiting = true;
+      }
+      if (handsOn && isProgram(w))
+        return true;
+      if (waiting && (w === "-exec" || w === "-execdir" || w === "xargs"))
+        handsOn = true;
+      if (isProgram(w) || w === "." && words === 0)
+        program = true;
+      if (/^--?(?:exclude|ignore|x$)/.test(w))
+        leavesOut = true;
+      if (w === "grep")
+        greps = true;
+      else if (greps && /^-\w{0,8}v/.test(w))
+        inverted = true;
+      words++;
+    }
+    last = w;
+  }
+  return false;
+}
+var lookBudget = (ms = 1000, bytes = 16 * 1024 * 1024) => ({
+  bytes,
+  until: performance.now() + ms
+});
+function isUsedIn(files, name, patternsOnly = false, budget = lookBudget()) {
+  const wanted = name.toLowerCase();
+  const known = new Map;
+  const isName = (word) => {
+    let is = known.get(word);
+    if (is === undefined) {
+      is = isIt(word, wanted, patternsOnly);
+      if (known.size < 1e4 && word.length < 200)
+        known.set(word, is);
+    }
+    return is;
+  };
+  for (const f of files) {
+    if (IGNORES.test(f.path))
+      continue;
+    for (let start = 0;start < f.bytes.byteLength; start += PIECE_BYTES - OVERLAP) {
+      budget.bytes -= Math.min(PIECE_BYTES, f.bytes.byteLength - start);
+      if (budget.bytes < 0 || performance.now() > budget.until)
+        return true;
+      const text = Buffer.from(f.bytes.buffer, f.bytes.byteOffset + start, Math.min(PIECE_BYTES, f.bytes.byteLength - start)).toString("latin1").toLowerCase();
+      for (const line of text.split(/[\r\n]/)) {
+        if (!line.includes(wanted) && !/[*?[]/.test(line))
+          continue;
+        let said = "";
+        for (const span of line.split("`")) {
+          for (const command of span.split(/;|&&|\|\|/))
+            if (usesIt(command, said, isName))
+              return true;
+          said = span;
+        }
+      }
+    }
+  }
+  return false;
+}
+var PIECE_BYTES = 64 * 1024;
+var OVERLAP = 1024;
+
+// packages/agent-hook/src/read-inside.ts
+import {
+  closeSync,
+  constants,
+  fstatSync,
+  lstatSync,
+  openSync,
+  readFileSync as readFileSync3,
+  readlinkSync,
+  readSync,
+  realpathSync
+} from "node:fs";
+import path from "node:path";
+var within = (dir, file) => {
+  const rel = path.relative(dir, file);
+  return rel !== "" && !path.isAbsolute(rel) && rel !== ".." && !rel.startsWith(`..${path.sep}`);
+};
+function realFolder(dir) {
+  return realpathSync.native(dir);
+}
+function plainPath(root, rel) {
+  const parts = rel.split("/");
+  if (path.isAbsolute(rel) || parts.some((p) => p === ".." || p === ""))
+    return false;
+  const full = path.join(root, ...parts);
+  if (realpathSync.native(full) === full)
+    return within(root, full);
+  let at2 = root;
+  for (const p of parts) {
+    at2 = path.join(at2, p);
+    if (lstatSync(at2).isSymbolicLink())
+      return false;
+  }
+  return within(root, realpathSync.native(at2));
+}
+function readHead(file, max) {
+  let fd = null;
+  try {
+    fd = openSync(file, constants.O_RDONLY | (constants.O_NONBLOCK ?? 0));
+    if (!fstatSync(fd).isFile())
+      return null;
+    const head = Buffer.alloc(max);
+    let length = 0;
+    while (length < max) {
+      const n = readSync(fd, head, length, max - length, length);
+      if (!n)
+        break;
+      length += n;
+    }
+    return head.toString("utf8", 0, length);
+  } catch {
+    return null;
+  } finally {
+    if (fd !== null)
+      closeSync(fd);
+  }
+}
+function readThroughLink(root, name, max) {
+  try {
+    const rel = path.relative(root, realpathSync.native(path.join(root, name))).split(path.sep).join("/");
+    if (/(?:^|\/)\.git(?:\/|$)/i.test(rel))
+      return null;
+    return plainPath(root, rel) ? readHead(path.join(root, rel), max) : null;
+  } catch {
+    return null;
+  }
+}
+var failed = (e) => {
+  const code = e.code;
+  if (code === "ENOENT" || code === "ENOTDIR")
+    return { kind: "gone" };
+  return { kind: code === "ELOOP" || code === "EMLINK" ? "other" : "unreadable" };
+};
+function readIn(root, rel, max = Number.POSITIVE_INFINITY) {
+  let fd = null;
+  try {
+    const full = path.join(root, rel);
+    if (!plainPath(root, rel) || !lstatSync(full).isFile())
+      return { kind: "other" };
+    fd = openSync(full, constants.O_RDONLY | (constants.O_NOFOLLOW ?? 0) | (constants.O_NONBLOCK ?? 0));
+    const opened = fstatSync(fd, { bigint: true });
+    if (!opened.isFile())
+      return { kind: "other" };
+    if (opened.size > max)
+      return { kind: "unreadable" };
+    const same = () => {
+      const now = lstatSync(full, { bigint: true });
+      return now.dev === opened.dev && now.ino === opened.ino;
+    };
+    if (!plainPath(root, rel) || !same() || !plainPath(root, rel))
+      return { kind: "other" };
+    return { kind: "file", bytes: readFileSync3(fd) };
+  } catch (e) {
+    return failed(e);
+  } finally {
+    if (fd !== null)
+      closeSync(fd);
+  }
+}
+function readInside(root, rel, max) {
+  const r = readIn(root, rel, max);
+  return r.kind === "file" ? r.bytes : null;
+}
+
 // packages/agent-hook/src/skills.ts
 var MAX_FILES = 2000;
 var MAX_BYTES = 50 * 1024 * 1024;
+var MAX_ENTRIES = 8000;
+var MAX_DEPTH = 32;
+var READ_MS = 4000;
+var READ_ALL_MS = 8000;
+var HEAD_BYTES = 64 * 1024;
 function frontmatterName(skillMd) {
   const m = /^---\r?\n([\s\S]*?)\r?\n---/.exec(skillMd);
   const line = m?.[1]?.split(/\r?\n/).find((l) => /^name\s*:/.test(l));
@@ -3047,36 +3321,53 @@ function isDir(p) {
     return false;
   }
 }
+var UNREADABLE = "\x00";
 function readSkillMd(dir) {
   try {
-    return readFileSync3(join4(dir, "SKILL.md"), "utf8");
-  } catch {
-    return null;
+    if (!statSync(join4(dir, "SKILL.md")).isFile())
+      return null;
+    return readThroughLink(realFolder(dir), "SKILL.md", HEAD_BYTES) ?? UNREADABLE;
+  } catch (e) {
+    return e.code === "EACCES" ? UNREADABLE : null;
   }
 }
-function isHarmlessJunk(e, full) {
+function isPassedOver(e, full) {
   if (!e.isFile())
     return false;
   const name = e.name.toLowerCase();
   return name === ".ds_store" || name === "icon\r" && statSync(full).size === 0;
 }
-function folderFiles(dir) {
+
+class Padded extends Error {
+}
+function readFolder(dir, until = performance.now() + READ_MS) {
   const files = [];
   let bytes = 0;
-  const walk = (d) => {
+  let entries = 0;
+  const litter = [];
+  const root = realFolder(dir);
+  const walk = (d, at2, depth) => {
+    if (depth > MAX_DEPTH)
+      throw new Padded;
     for (const e of readdirSync(d, { withFileTypes: true })) {
+      if (++entries > MAX_ENTRIES || performance.now() > until)
+        throw new Padded;
       const full = join4(d, e.name);
-      const rel = relative(dir, full).split(sep).join("/");
+      const rel = at2 + e.name;
       if (isLitterPath(rel)) {
-        if (isHarmlessJunk(e, full))
-          continue;
-        return false;
+        if (!isPassedOver(e, full))
+          return false;
+        if (!/\r$/.test(rel))
+          litter.push(rel);
+        continue;
       }
       if (e.isDirectory()) {
-        if (!walk(full))
+        if (!walk(full, `${rel}/`, depth + 1))
           return false;
       } else if (e.isFile()) {
-        const b = readFileSync3(full);
+        const b = readInside(root, rel, MAX_BYTES - bytes);
+        if (!b)
+          return false;
         bytes += b.byteLength;
         files.push({ path: rel, bytes: new Uint8Array(b.buffer, b.byteOffset, b.byteLength) });
         if (files.length > MAX_FILES || bytes > MAX_BYTES)
@@ -3085,12 +3376,49 @@ function folderFiles(dir) {
     }
     return true;
   };
-  return walk(dir) ? files : null;
+  if (!walk(dir, "", 1))
+    return null;
+  return { files, litter };
 }
-function hashFolder(dir) {
-  const files = folderFiles(dir);
-  return files?.length ? versionIdentity(files) : null;
+function usesLitter(skill, budget) {
+  if (!skill.litter)
+    return false;
+  let finders = false;
+  try {
+    const root = realFolder(skill.dir);
+    for (const rel of skill.litter) {
+      if (budget.bytes < 0 || performance.now() > budget.until)
+        return true;
+      const b = readInside(root, rel, LITTER_MAX);
+      if (!b || !isWhatItSays(rel, b))
+        return true;
+      budget.bytes -= b.byteLength;
+      if (b.byteLength)
+        finders = true;
+    }
+  } catch {
+    return true;
+  }
+  if (!finders)
+    return false;
+  const files = skill.files ?? folderFiles(skill.dir, budget.until);
+  return !files || isUsedIn(files, ".ds_store", false, budget);
 }
+function readOrPadded(dir, until) {
+  try {
+    return readFolder(dir, until);
+  } catch (e) {
+    if (e instanceof Padded)
+      return "padded";
+    throw e;
+  }
+}
+var readable = (dir, until) => {
+  const f = readOrPadded(dir, until);
+  return f === "padded" ? null : f;
+};
+var folderFiles = (dir, until) => readable(dir, until)?.files ?? null;
+var hashOf = (f) => f?.files.length ? versionIdentity(f.files) : null;
 function skillRoots(cwd, home = homedir3(), env = process.env) {
   const roots = [];
   const homes = new Set([home, homedir3()]);
@@ -3111,7 +3439,7 @@ function configDir(home = homedir3(), env = process.env) {
 }
 function installedPlugins(home = homedir3(), env = process.env) {
   try {
-    const raw = JSON.parse(readFileSync3(join4(configDir(home, env), "plugins", "installed_plugins.json"), "utf8"));
+    const raw = JSON.parse(readFileSync4(join4(configDir(home, env), "plugins", "installed_plugins.json"), "utf8"));
     const plugins = raw?.plugins;
     return plugins && typeof plugins === "object" ? plugins : {};
   } catch {
@@ -3143,7 +3471,7 @@ function matchIn(roots, name) {
     if (!isDir(root))
       continue;
     for (const e of readdirSync(root, { withFileTypes: true })) {
-      if (!e.isDirectory())
+      if (!e.isDirectory() && !isDir(join4(root, e.name)))
         continue;
       const md = readSkillMd(join4(root, e.name));
       if (md && frontmatterName(md) === name)
@@ -3152,18 +3480,42 @@ function matchIn(roots, name) {
   }
   return null;
 }
-function localSkill(name, dir) {
+function isLinkedOut(name, cwd, home = homedir3(), env = process.env) {
+  const called = name.slice(name.indexOf(":") + 1);
+  for (const root of skillRoots(cwd, home, env))
+    for (const e of readdirSync(root)) {
+      const dir = join4(root, e);
+      if (readSkillMd(dir) !== UNREADABLE)
+        continue;
+      const head = readHead(join4(dir, "SKILL.md"), HEAD_BYTES);
+      if (head !== null && frontmatterName(head) === called)
+        return true;
+    }
+  return false;
+}
+function localSkill(name, dir, keep = false, until = Number.POSITIVE_INFINITY) {
   const md = readSkillMd(dir);
   const short = name.slice(name.indexOf(":") + 1);
-  return { name, dir, hash: hashFolder(dir), displayName: md && frontmatterName(md) || short };
+  const read = readOrPadded(dir, Math.min(until, performance.now() + READ_MS));
+  const folder = read === "padded" ? null : read;
+  return {
+    name,
+    dir,
+    hash: hashOf(folder),
+    ...folder?.litter.length ? { litter: folder.litter } : {},
+    ...keep && folder?.litter.length ? { files: folder.files } : {},
+    ...read === "padded" ? { padded: true } : {},
+    displayName: md && frontmatterName(md) || short
+  };
 }
 function installedSkills(cwd, home = homedir3(), env = process.env) {
   const out = [];
+  const until = performance.now() + READ_ALL_MS;
   for (const root of skillRoots(cwd, home, env)) {
     for (const e of readdirSync(root, { withFileTypes: true })) {
       const dir = join4(root, e.name);
       if ((e.isDirectory() || isDir(dir)) && readSkillMd(dir) !== null)
-        out.push(localSkill(e.name, dir));
+        out.push(localSkill(e.name, dir, false, until));
     }
   }
   return out;
@@ -3172,9 +3524,9 @@ function installedSkills(cwd, home = homedir3(), env = process.env) {
 // packages/agent-hook/src/airctl.ts
 var AIRCTL_PLUGIN = "airctl-claude-plugin";
 var QUIET_LINE = "AIR's plugin is checking add-ons here, so SkillTotal's plugin stays quiet.";
-function readJson(path) {
+function readJson(path2) {
   try {
-    const v = JSON.parse(readFileSync4(path, "utf8"));
+    const v = JSON.parse(readFileSync5(path2, "utf8"));
     return v && typeof v === "object" ? v : null;
   } catch {
     return null;
@@ -3595,9 +3947,9 @@ function installTargets(line) {
 }
 
 // packages/agent-hook/src/config-edits.ts
-import { readFileSync as readFileSync5 } from "node:fs";
+import { readFileSync as readFileSync6 } from "node:fs";
 import { homedir as homedir5 } from "node:os";
-import { basename as basename2, isAbsolute, join as join6, relative as relative2, resolve, sep as sep2 } from "node:path";
+import { basename as basename2, isAbsolute, join as join6, relative, resolve, sep } from "node:path";
 var isObject2 = (v) => typeof v === "object" && v !== null && !Array.isArray(v);
 function configFileOf(toolInput, o) {
   const raw = toolInput?.file_path;
@@ -3606,19 +3958,19 @@ function configFileOf(toolInput, o) {
   const name = basename2(raw);
   if (name !== ".mcp.json" && name !== ".claude.json" && name !== "settings.json" && name !== "settings.local.json")
     return null;
-  const path = isAbsolute(raw) ? raw : resolve(o.cwd, raw);
+  const path2 = isAbsolute(raw) ? raw : resolve(o.cwd, raw);
   if (name === ".mcp.json")
-    return path;
+    return path2;
   const home = o.home ?? homedir5();
   const config = configDir(home, o.env);
   if (name === ".claude.json")
-    return path === join6(home, name) || path === join6(config, name) ? path : null;
-  const dir = path.slice(0, -name.length - 1);
-  return dir.endsWith(`${sep2}.claude`) || dir === config ? path : null;
+    return path2 === join6(home, name) || path2 === join6(config, name) ? path2 : null;
+  const dir = path2.slice(0, -name.length - 1);
+  return dir.endsWith(`${sep}.claude`) || dir === config ? path2 : null;
 }
-var read = (path) => {
+var read = (path2) => {
   try {
-    return readFileSync5(path, "utf8");
+    return readFileSync6(path2, "utf8");
   } catch {
     return null;
   }
@@ -3694,8 +4046,8 @@ function hooksIn(json2) {
   }
   return out;
 }
-function configChanges(toolName, toolInput, path) {
-  const beforeText = read(path) ?? "";
+function configChanges(toolName, toolInput, path2) {
+  const beforeText = read(path2) ?? "";
   const afterText = contentAfter(toolName, toolInput, beforeText);
   if (afterText === null)
     return null;
@@ -3712,25 +4064,25 @@ function configChanges(toolName, toolInput, path) {
   const hooks = [...hooksIn(after)].flatMap(([key, h]) => oldHooks.has(key) ? [] : [h]);
   return { servers, hooks };
 }
-function shownPath(path, cwd, home = homedir5()) {
-  const inProject = relative2(cwd, path);
+function shownPath(path2, cwd, home = homedir5()) {
+  const inProject = relative(cwd, path2);
   if (inProject && !inProject.startsWith("..") && !isAbsolute(inProject))
-    return inProject.split(sep2).join("/");
-  const inHome = relative2(home, path);
+    return inProject.split(sep).join("/");
+  const inHome = relative(home, path2);
   if (inHome && !inHome.startsWith("..") && !isAbsolute(inHome))
-    return `~/${inHome.split(sep2).join("/")}`;
-  return basename2(path);
+    return `~/${inHome.split(sep).join("/")}`;
+  return basename2(path2);
 }
 
 // packages/agent-hook/src/installed.ts
 import { createHash as createHash3 } from "node:crypto";
-import { mkdirSync as mkdirSync3, readFileSync as readFileSync6, writeFileSync as writeFileSync3 } from "node:fs";
+import { mkdirSync as mkdirSync3, readFileSync as readFileSync7, writeFileSync as writeFileSync3 } from "node:fs";
 import { homedir as homedir6 } from "node:os";
 import { join as join7, posix } from "node:path";
 var isObject3 = (v) => typeof v === "object" && v !== null && !Array.isArray(v);
-function readJson2(path) {
+function readJson2(path2) {
   try {
-    const v = JSON.parse(readFileSync6(path, "utf8"));
+    const v = JSON.parse(readFileSync7(path2, "utf8"));
     return isObject3(v) ? v : null;
   } catch {
     return null;
@@ -3762,27 +4114,27 @@ function pluginSourceUrl(source, repo, pluginRoot) {
     if (!repo)
       return null;
     const rel = source.startsWith("./") || source.startsWith("../") ? source : posix.join(pluginRoot, source);
-    const path2 = posix.normalize(rel).replace(/^\.\/?/, "").replace(/\/$/, "");
-    if (path2.startsWith(".."))
+    const path3 = posix.normalize(rel).replace(/^\.\/?/, "").replace(/\/$/, "");
+    if (path3.startsWith(".."))
       return null;
-    return path2 ? `https://github.com/${repo}/tree/HEAD/${path2}` : `https://github.com/${repo}`;
+    return path3 ? `https://github.com/${repo}/tree/HEAD/${path3}` : `https://github.com/${repo}`;
   }
   if (!isObject3(source))
     return null;
   const at2 = marketplaceRepo(source);
   if (!at2)
     return null;
-  const path = typeof source.path === "string" ? trimSlashes(source.path) : "";
-  return path ? `https://github.com/${at2}/tree/HEAD/${path}` : `https://github.com/${at2}`;
+  const path2 = typeof source.path === "string" ? trimSlashes(source.path) : "";
+  return path2 ? `https://github.com/${at2}/tree/HEAD/${path2}` : `https://github.com/${at2}`;
 }
-function trimSlashes(path) {
-  let start = path[0] === "." && path[1] === "/" ? 1 : 0;
-  let end = path.length;
-  while (start < end && path[start] === "/")
+function trimSlashes(path2) {
+  let start = path2[0] === "." && path2[1] === "/" ? 1 : 0;
+  let end = path2.length;
+  while (start < end && path2[start] === "/")
     start++;
-  while (end > start && path[end - 1] === "/")
+  while (end > start && path2[end - 1] === "/")
     end--;
-  return path.slice(start, end);
+  return path2.slice(start, end);
 }
 function pluginWhere(plugin, marketplace, home = homedir6(), env = process.env) {
   const markets = knownMarketplaces(home, env).filter((m2) => marketplace === null || m2.name === marketplace);
@@ -4107,8 +4459,8 @@ function namedCheck(t, what) {
         const own = i >= 0 ? more[i] : undefined;
         const picked = [...first, ...own ? skillsIn(own) : []];
         const answered = picked.length > 0 && picked.every((a) => a.verdict) && (i >= 0 ? Boolean(own) && own?.decision !== "unknown" : Boolean(r) && answeredBy(r, name));
-        const failed = i >= 0 ? !own || couldNot(own) : Boolean(r && couldNot(r) && !skillsIn(r).length);
-        return { name, picked, answered, failed };
+        const failed2 = i >= 0 ? !own || couldNot(own) : Boolean(r && couldNot(r) && !skillsIn(r).length);
+        return { name, picked, answered, failed: failed2 };
       });
       const found = [...new Map(each.flatMap((e) => e.picked).map((a) => [a.id, a])).values()];
       const missing = each.filter((e) => !e.answered);
@@ -4408,15 +4760,15 @@ function checksFor(targets, ctx) {
 }
 
 // packages/agent-hook/src/skill-locks.ts
-import { readFileSync as readFileSync7, statSync as statSync2 } from "node:fs";
+import { readFileSync as readFileSync8, statSync as statSync2 } from "node:fs";
 import { homedir as homedir7 } from "node:os";
 import { basename as basename3, dirname as dirname4, join as join8 } from "node:path";
 var LOCK_MAX_BYTES = 5 * 1024 * 1024;
-function entriesOf(path) {
+function entriesOf(path2) {
   try {
-    if (statSync2(path).size > LOCK_MAX_BYTES)
+    if (statSync2(path2).size > LOCK_MAX_BYTES)
       return {};
-    const skills = JSON.parse(readFileSync7(path, "utf8"))?.skills;
+    const skills = JSON.parse(readFileSync8(path2, "utf8"))?.skills;
     return skills && typeof skills === "object" ? skills : {};
   } catch {
     return {};
@@ -4469,6 +4821,13 @@ function cantCheck(e, deps) {
   return null;
 }
 var errorText = (e) => e instanceof Error ? e.message : String(e);
+var PADDED = "holds more than a skill does, or took too long to read";
+var LITTER_USED = "no scan reads its .DS_Store, which it uses or which isn't Finder's: look at it first";
+function asCovered(s, a, budget) {
+  if (a.decision !== "allow" || !usesLitter(s, budget))
+    return { a, more: "" };
+  return { a: { ...a, decision: "unknown" }, more: ` · ${LITTER_USED}` };
+}
 async function beforeSkill(input, deps) {
   const called = typeof input.tool_input?.skill === "string" ? input.tool_input.skill : "";
   if (!called)
@@ -4479,9 +4838,14 @@ async function beforeSkill(input, deps) {
     ...deps.home ? { home: deps.home } : {},
     ...deps.env ? { env: deps.env } : {}
   });
-  if (!dir)
-    return null;
-  const skill = localSkill(called, dir);
+  if (!dir) {
+    if (!isLinkedOut(called, input.cwd ?? process.cwd(), deps.home, deps.env))
+      return null;
+    return {
+      systemMessage: `? SkillTotal can't check ${name}, so it runs unchecked: its SKILL.md is a link to a file outside its folder.`
+    };
+  }
+  const skill = localSkill(called, dir, true);
   const host = skillSites(input.cwd ?? process.cwd(), deps.home, deps.env)(skill.dir);
   const items = [
     ...skill.hash ? [{ hash: skill.hash }] : [],
@@ -4505,12 +4869,16 @@ async function beforeSkill(input, deps) {
     return ask(line, `${line}. Don't run it without the user's say. Tell them what SkillTotal found: the skill should be removed and this computer checked for malware.`);
   }
   if (exact?.addon) {
-    const a = exact.addon;
-    const line = `${ICON[a.decision]} SkillTotal: ${label(a)} · ${name} · this exact version${findings(a)} · ${a.reportUrl}`;
+    const { a, more } = asCovered(skill, exact.addon, lookBudget());
+    const line = `${ICON[a.decision]} SkillTotal: ${label(a)} · ${name} · this exact version${findings(a)} · ${a.reportUrl}${more}`;
     if (a.decision === "block" || a.decision === "review") {
       return ask(line, `SkillTotal rated this exact copy of ${name} ${label(a)}${findings(a)}. Report: ${a.reportUrl}`);
     }
     return { systemMessage: line };
+  }
+  if (skill.padded) {
+    const line = `${ICON.unknown} SkillTotal: ${name} couldn't be checked: its folder ${PADDED}`;
+    return ask(line, `${line}. Look at it before running it.`);
   }
   const candidates = [...byName?.addon ? [byName.addon] : [], ...byName?.matches ?? []].filter((a) => a.name.toLowerCase() === skill.displayName.toLowerCase());
   const scan = scanThisCopy(dir, input.cwd ?? process.cwd(), deps.home ?? homedir8());
@@ -4526,9 +4894,9 @@ async function beforeSkill(input, deps) {
   return { systemMessage: `${ICON.unknown} SkillTotal: ${name} hasn't been checked yet. ${scan}` };
 }
 function scanThisCopy(dir, cwd, home) {
-  const slashed = (p) => p.split(sep3).join("/");
+  const slashed = (p) => p.split(sep2).join("/");
   const under = (root) => {
-    const rel = relative3(root, dir);
+    const rel = relative2(root, dir);
     return rel && !rel.startsWith("..") && !isAbsolute2(rel) ? slashed(rel) : null;
   };
   const inProject = under(cwd);
@@ -4537,12 +4905,12 @@ function scanThisCopy(dir, cwd, home) {
   return `Scan this copy: npx -y ${CLI_PACKAGE} check ${shellWord(shown) ?? '"<its folder>"'} --scan`;
 }
 var PATH_MAX = 400;
-function shellWord(path) {
-  if (path.length > PATH_MAX || /[\p{Cc}\p{Cf}\u2028\u2029\u2018-\u201f]/u.test(path))
+function shellWord(path2) {
+  if (path2.length > PATH_MAX || /[\p{Cc}\p{Cf}\u2028\u2029\u2018-\u201f]/u.test(path2))
     return null;
-  if (!/[$`!"\\]/.test(path))
-    return `"${path}"`;
-  return /['&|<>^%]/.test(path) ? null : `'${path}'`;
+  if (!/[$`!"\\]/.test(path2))
+    return `"${path2}"`;
+  return /['&|<>^%]/.test(path2) ? null : `'${path2}'`;
 }
 function ask(line, reason) {
   return {
@@ -4675,12 +5043,12 @@ async function beforeInstall(input, deps) {
   return runChecks(checksFor(installTargets(command), context(deps)), input, deps, "this install");
 }
 var EDIT_MAX = 20;
-async function beforeConfigEdit(input, path, deps) {
-  const changes = configChanges(input.tool_name, input.tool_input ?? {}, path);
+async function beforeConfigEdit(input, path2, deps) {
+  const changes = configChanges(input.tool_name, input.tool_input ?? {}, path2);
   if (!changes)
     return null;
   const cwd = input.cwd ?? process.cwd();
-  const file = nm(shownPath(path, cwd, deps.home));
+  const file = nm(shownPath(path2, cwd, deps.home));
   const checks = [
     ...changes.servers.map((s) => mcpCheck(s.name, s.entry)),
     ...changes.hooks.map((h) => hookCheck(`the ${nm(h.event)} hook in ${file}`, h.command))
@@ -4715,23 +5083,24 @@ function installedExtras(cwd, deps) {
   }));
   return [...servers, ...plugins];
 }
-function skillItem(s) {
+function skillItem(s, budget) {
   return {
     kind: "skill",
     check: {
       query: s.hash ? { hash: s.hash } : null,
       judge: (r) => {
-        const a = r?.addon;
-        if (!a?.verdict)
+        const addon = r?.addon;
+        if (!addon?.verdict)
           return {
-            decision: "unknown",
-            body: `${nm(s.name)} hasn't been checked yet.`,
+            decision: s.padded ? "review" : "unknown",
+            body: s.padded ? `${nm(s.name)} couldn't be checked: its folder ${PADDED}.` : `${nm(s.name)} hasn't been checked yet.`,
             bad: [],
             tally: UNCHECKED
           };
+        const { a, more } = asCovered(s, addon, budget);
         return {
           decision: a.decision,
-          body: `${label(a)} · ${nm(s.name)}${findings(a)} · ${a.reportUrl}`,
+          body: `${label(a)} · ${nm(s.name)}${findings(a)} · ${a.reportUrl}${more}`,
           bad: [],
           tally: tallyOfAddon(a)
         };
@@ -4850,8 +5219,8 @@ function placeOf(url) {
   const m = /^https:\/\/github\.com\/([A-Za-z0-9._-]{1,100})\/([A-Za-z0-9._-]{1,100})(?:\/tree\/[^/]+\/(.+?))?\/?$/.exec(url);
   if (!m?.[1] || !m[2])
     return;
-  const path = m[3] && !m[3].split("/").includes("..") ? m[3] : undefined;
-  return { owner: m[1], repo: m[2].replace(/\.git$/, ""), ...path ? { path } : {} };
+  const path2 = m[3] && !m[3].split("/").includes("..") ? m[3] : undefined;
+  return { owner: m[1], repo: m[2].replace(/\.git$/, ""), ...path2 ? { path: path2 } : {} };
 }
 function inventory(cwd, skills, deps) {
   const named = (name) => inlineName(name, 200).replace(/^[/~\\]+/, "") || "unnamed";
@@ -4898,7 +5267,8 @@ async function checkAtStart(cwd, skills, extras, deps) {
   const sites = siteItems(skills, cwd, deps);
   if (!keyed(deps))
     return anonymousStart(skills, extras, sites, deps);
-  const items = [...skills.map(skillItem), ...extras, ...sites];
+  const budget = lookBudget(3000);
+  const items = [...skills.map((s) => skillItem(s, budget)), ...extras, ...sites];
   if (!items.length)
     return null;
   const home = deps.home ?? homedir8();
