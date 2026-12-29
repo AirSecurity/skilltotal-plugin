@@ -410,6 +410,9 @@ var common_default = {
       subagent: "sub-agents"
     }
   },
+  unreadFiles: {
+    bottomLine: "We didn't scan every file this skill uses. Review the findings before installing."
+  },
   verdict: {
     cautious: {
       malicious: {
@@ -515,6 +518,7 @@ function checkedWords() {
   const { label, bottomLine, definition } = common_default.checked;
   return { label, bottomLine, definition };
 }
+var unreadFilesLine = () => common_default.unreadFiles.bottomLine;
 
 // packages/contracts/src/quote.ts
 var QUOTE_MAX = 240;
@@ -626,6 +630,7 @@ function shownLabel(verdict, wording = DEFAULT_WORDING) {
   return VERDICT_WORDS[wording][shownVerdict(verdict)].label;
 }
 var CHECKED_WORDS = checkedWords();
+var UNREAD_FILES_LINE = unreadFilesLine();
 
 // packages/contracts/src/parse-url.ts
 var DROPPED = /^[\u0000-\u0020]+|[\t\n\r]+/g;
