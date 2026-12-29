@@ -353,13 +353,13 @@ var common_default = {
     resetsIn: "Resets in {countdown}",
     resetsOn: "Resets {day}",
     resetsSoon: "Resets in a few hours",
-    signInReason: "Reading reports never needs an account. {limit, plural, one {# free scan} other {# free scans}} {period, select, month {a month} other {a day}}, {workEmailLimit, number} with a work email.",
+    signInReason: "Reading reports never needs an account. {limit, plural, one {# free scan} other {# free scans}} {period, select, month {a month} other {a day}}, {workEmailLimit, number} with a work email{repos, plural, =0 {} one {, and room for # private repository} other {, and room for # private repositories}}.",
     signInReasonUnknown: "Reading reports never needs an account. Free scans with an account, more with a work email.",
-    workEmailReason: "Sign in with a work email to get {limit, plural, one {# scan} other {# scans}} {period, select, month {a month} other {a day}}.",
-    workEmailReasonDay: "Sign in with a work email to get {day, plural, one {# scan} other {# scans}} a day and {limit, number} {period, select, month {a month} other {a day}}.",
+    workEmailReason: "Sign in with a work email to get {limit, plural, one {# scan} other {# scans}} {period, select, month {a month} other {a day}}{repos, plural, =0 {} one {, and room for # private repository} other {, and room for # private repositories}}.",
+    workEmailReasonDay: "Sign in with a work email to get {day, plural, one {# scan} other {# scans}} a day and {limit, number} {period, select, month {a month} other {a day}}{repos, plural, =0 {} one {, and room for # private repository} other {, and room for # private repositories}}.",
     workEmailReasonUnknown: "Sign in with a work email to get more scans.",
-    workEmailShort: "{limit, number} {period, select, month {a month} other {a day}}",
-    workEmailShortDay: "{day, number} a day and {limit, number} {period, select, month {a month} other {a day}}"
+    workEmailShort: "{limit, number} {period, select, month {a month} other {a day}}{repos, plural, =0 {} one {, and room for # private repository} other {, and room for # private repositories}}",
+    workEmailShortDay: "{day, number} a day and {limit, number} {period, select, month {a month} other {a day}}{repos, plural, =0 {} one {, and room for # private repository} other {, and room for # private repositories}}"
   },
   meter: {
     noLimit: "{value} · no limit"
@@ -466,7 +466,7 @@ var common_default = {
     codePlaceholder: "6-digit code",
     codeSent: "We sent a code to <b>{email}</b>. It works for 10 minutes.",
     confirm: "Confirm",
-    done: "<b>{email}</b> is added. You now get {limit, plural, one {# scan} other {# scans}} {period, select, month {a month} other {a day}}{capped, select, yes {{period, select, month {, up to {day, number} a day} other {}}} other {}}.",
+    done: "<b>{email}</b> is added. You now get {limit, plural, one {# scan} other {# scans}} {period, select, month {a month} other {a day}}{capped, select, yes {{period, select, month {, up to {day, number} a day} other {}}} other {}}.{repos, plural, =0 {} one { You also have room for # private repository.} other { You also have room for # private repositories.}}",
     error: {
       alreadyAdded: "Your account already has a work email. Remove it in Account settings to add another.",
       alreadyWork: "Your account already has the work-email limits.",
