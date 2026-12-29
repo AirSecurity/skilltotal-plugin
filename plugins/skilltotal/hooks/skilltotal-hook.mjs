@@ -55,6 +55,11 @@ function isSecretKind(value) {
 // packages/contracts/src/problem-codes.ts
 var WAITLIST_PROBLEM_CODE = "waitlist";
 
+// packages/contracts/src/normalize.ts
+var MAX_MARKS = 30;
+var LONG_RUN = new RegExp(`([\\p{M}\\uFF9E\\uFF9F]{${MAX_MARKS}})[\\p{M}\\uFF9E\\uFF9F]+`, "gu");
+var normalizeText = (text, form) => (text.length > MAX_MARKS ? text.replace(LONG_RUN, "$1") : text).normalize(form);
+
 // packages/contracts/src/analytics.ts
 var CLIENT_HEADER = "x-skilltotal-client";
 var PLUGIN_CLIENT = "claude-plugin";
@@ -549,7 +554,7 @@ function defang(s) {
   }).replace(INLINE_SCHEME, (_m, scheme) => `${scheme}[:]`);
 }
 function normalizeUntrusted(input, max = QUOTE_MAX) {
-  const spaced = revealHidden(input.normalize("NFC").replace(/[\t\n\r]/g, " "));
+  const spaced = revealHidden(normalizeText(input, "NFC").replace(/[\t\n\r]/g, " "));
   const text = defang(escapeMarkdown(spaced.replace(/\s+/g, " ").trim()));
   const chars = Array.from(text);
   if (chars.length <= max)
@@ -621,6 +626,22 @@ function shownLabel(verdict, wording = DEFAULT_WORDING) {
   return VERDICT_WORDS[wording][shownVerdict(verdict)].label;
 }
 var CHECKED_WORDS = checkedWords();
+
+// packages/contracts/src/parse-url.ts
+var DROPPED = /^[\u0000-\u0020]+|[\t\n\r]+/g;
+var AUTHORITY = /^[a-z][a-z0-9+.-]*:[\\/]*([^\\/?#]*)/i;
+var MAX_HOST = 253;
+var MAX_ESCAPED_HOST = 1000;
+function parseUrl(raw) {
+  if (raw.length > MAX_HOST) {
+    const authority = AUTHORITY.exec(raw.replace(DROPPED, ""))?.[1] ?? "";
+    const host = authority.slice(authority.lastIndexOf("@") + 1);
+    const max = host.includes("%") ? MAX_ESCAPED_HOST : MAX_HOST;
+    if (host.length > max && /[^\u0000-\u007f]|%/.test(host))
+      throw new TypeError("Invalid URL");
+  }
+  return new URL(raw);
+}
 
 // packages/contracts/src/strings.ts
 function trimEndChars(s, chars) {
@@ -1582,7 +1603,7 @@ var GRADED_LAUNCHERS = new Set(["npx", "uvx"]);
 var str = (v) => typeof v === "string" && v.trim() ? v.trim() : undefined;
 function sanitizeUrl(raw) {
   try {
-    const u = new URL(raw);
+    const u = parseUrl(raw);
     return `${u.protocol}//${u.host}${u.pathname === "/" && !raw.endsWith("/") ? "" : u.pathname}`;
   } catch {
     return raw.split(/[?#]/)[0]?.replace(/\/\/[^/@]*@/, "//") ?? raw;
@@ -2307,12 +2328,12 @@ function withoutTrailingDotsOfAppleDouble(path) {
   return path.slice(0, end);
 }
 function pathKey(path) {
-  let lower = withoutTrailingDotsOfAppleDouble(path.normalize("NFC").toLowerCase());
+  let lower = withoutTrailingDotsOfAppleDouble(normalizeText(path, "NFC").toLowerCase());
   if (lower.endsWith("\r"))
     lower = `${lower.slice(0, -1)}_`;
   if (!/[^\u0000-\u007f]/.test(lower))
     return lower;
-  return lower.replace(FOLD_RE, (c) => FOLD.get(c) ?? c).normalize("NFC");
+  return normalizeText(lower.replace(FOLD_RE, (c) => FOLD.get(c) ?? c), "NFC");
 }
 
 class BundleBuilder {
@@ -2534,7 +2555,7 @@ function readLink(input) {
     return;
   let url;
   try {
-    url = new URL(gitScheme || /^https?:\/\//i.test(input) ? input : `https://${input}`);
+    url = parseUrl(gitScheme || /^https?:\/\//i.test(input) ? input : `https://${input}`);
   } catch {
     return null;
   }
@@ -2703,7 +2724,7 @@ function websiteHost(source) {
     return null;
   let url;
   try {
-    url = new URL(/^https?:\/\//i.test(s) ? s : `https://${s}`);
+    url = parseUrl(/^https?:\/\//i.test(s) ? s : `https://${s}`);
   } catch {
     return null;
   }
