@@ -381,6 +381,9 @@ var common_default = {
     failed: "Couldn't copy the link",
     privateOnly: "Only you can open it."
   },
+  stillReading: {
+    bottomLine: "We haven't finished scanning this add-on. Wait for its verdict before installing."
+  },
   type: {
     label: {
       command: "Command",
