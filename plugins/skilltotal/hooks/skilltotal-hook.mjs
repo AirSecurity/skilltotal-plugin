@@ -1113,6 +1113,25 @@ import { readdirSync, readFileSync as readFileSync4, statSync } from "node:fs";
 import { homedir as homedir3 } from "node:os";
 import { dirname as dirname3, join as join4 } from "node:path";
 
+// packages/ingest/src/limits.ts
+var UPLOAD_LIMITS = {
+  maxBytes: 50 * 1024 * 1024,
+  maxFiles: 2000,
+  entriesPerFile: 8,
+  maxPathLength: 512,
+  maxPathDepth: 32
+};
+var maxEntries = (limits) => limits.maxFiles * limits.entriesPerFile;
+
+class IngestError extends Error {
+  code;
+  constructor(code, detail) {
+    super(detail);
+    this.name = "IngestError";
+    this.code = code;
+  }
+}
+
 // packages/ingest/src/mac-metadata.ts
 var FREE_BYTES = 8 + 8 + 5;
 var latin1 = (b) => Array.from(b, (c) => String.fromCharCode(c)).join("");
@@ -1186,6 +1205,7 @@ var EXPECTED = [
 var EXPECTED_TEXT = new RegExp(`${QUARANTINE.source.slice(1, -"\\0?$".length)}|${EXPECTED.join("|")}`, "g");
 
 // packages/ingest/src/secrets.ts
+var SECRET_NAME = "token|secret|passw|api[-_]?key|apikey|credential|private[-_]?key";
 var PREFIXED = [
   { kind: "openai_key", prefix: "sk[-_]", tail: "[A-Za-z0-9_-]{20,}", guarded: true, needsDigit: true },
   { kind: "github_token", prefix: "(?:gh[pousr]_|github_pat_)", tail: "[A-Za-z0-9_]{10,}" },
@@ -1649,13 +1669,206 @@ var HAS_WELLFORMED = !!"".isWellFormed;
  * OF THIS SOFTWARE, EVEN IF ADVISED OF THE POSSIBILITY OF SUCH DAMAGE.
  */
 
+// packages/ingest/src/reading.ts
+var TURN_MS = 100;
+var MAX_TURN_MS = 400;
+var READING_MS = 20000;
+
+class ReadingTooLong extends Error {
+  before;
+  constructor(before = []) {
+    super("reading the files took longer than one upload may take");
+    this.name = "ReadingTooLong";
+    this.before = before;
+  }
+}
+
+class ReadingBusy extends Error {
+  constructor() {
+    super("other readings took longer than this one waits");
+    this.name = "ReadingBusy";
+  }
+}
+var turn = null;
+var GROWTH = 16 * 1024 * 1024;
+var collectedAt = 0;
+function collect(always = false) {
+  const engine = globalThis.Bun;
+  if (!engine?.gc)
+    return;
+  const size = process.memoryUsage.rss();
+  if (!always && size < collectedAt + GROWTH) {
+    collectedAt = Math.min(collectedAt || size, size);
+    return;
+  }
+  engine.gc(true);
+  collectedAt = process.memoryUsage.rss();
+}
+var REST_MS = 20;
+var breathe = async (rest = 0) => {
+  if (rest)
+    await new Promise((next) => setTimeout(next, rest));
+  await new Promise((next) => setImmediate(next));
+  collect();
+};
+
+class ReadingLane {
+  last = Promise.resolve();
+  waiting = 0;
+  async take(ms, most = Number.POSITIVE_INFINITY) {
+    if (this.waiting >= most)
+      return null;
+    this.waiting++;
+    const before = this.last;
+    let done = () => {};
+    const mine = new Promise((resolve) => {
+      done = resolve;
+    });
+    this.last = before.then(() => mine);
+    let timer;
+    const late = new Promise((resolve) => {
+      timer = setTimeout(() => resolve(true), Math.min(ms, 2 ** 31 - 1));
+    });
+    const gaveUp = await Promise.race([before.then(() => false), late]);
+    clearTimeout(timer);
+    this.waiting--;
+    if (!gaveUp)
+      return done;
+    done();
+    return null;
+  }
+}
+var KEPT_BYTES = 64 * 1024 * 1024;
+
+class Reading {
+  kept = new Map;
+  spent = 0;
+  asked = 0;
+  most;
+  place;
+  refused = false;
+  room = { bytes: KEPT_BYTES, texts: new Set };
+  constructor(most = READING_MS, place = null) {
+    this.most = most;
+    this.place = place;
+  }
+  get busy() {
+    return this.refused;
+  }
+  get late() {
+    return this.refused || this.spent >= this.most;
+  }
+  get left() {
+    return Math.max(0, this.most - this.spent);
+  }
+  beside(most) {
+    const other = new Reading(most);
+    other.kept = this.kept;
+    other.room = this.room;
+    return other;
+  }
+  forget() {
+    this.kept.clear();
+    this.room.bytes = KEPT_BYTES;
+    this.room.texts.clear();
+  }
+  pauses() {
+    let from = performance.now();
+    let work = process.cpuUsage();
+    return async () => {
+      const ran = performance.now() - from;
+      if (ran > TURN_MS / 2) {
+        const { user, system } = process.cpuUsage(work);
+        this.spent += Math.min(ran, (user + system) / 1000);
+        if (this.place && !this.refused && this.spent > MAX_TURN_MS)
+          this.refused = !await this.place.enter();
+        await breathe(REST_MS);
+        from = performance.now();
+        work = process.cpuUsage();
+      }
+      return this.late;
+    };
+  }
+  keeping(read) {
+    const outer = turn;
+    turn = { left: Number.POSITIVE_INFINITY, over: false, kept: this.kept, room: this.room };
+    try {
+      return read();
+    } finally {
+      turn = outer;
+    }
+  }
+  whole(read) {
+    return this.each([null], () => read).then(([out]) => out);
+  }
+  async each(items, start) {
+    const more = async () => {
+      if (!this.place || await this.place.enter())
+        return;
+      this.refused = true;
+      throw new ReadingBusy;
+    };
+    for (let rest = 0;; rest = REST_MS) {
+      await breathe(rest);
+      const read = start();
+      const out = [];
+      const now = {
+        left: Math.min(this.most - this.spent, MAX_TURN_MS, Math.max(TURN_MS, this.asked)),
+        over: false,
+        kept: this.kept
+      };
+      const whole = now.left;
+      let ran = 0;
+      const work = process.cpuUsage();
+      const worked = () => {
+        const { user, system } = process.cpuUsage(work);
+        return Math.min(ran, (user + system) / 1000);
+      };
+      let breath = performance.now();
+      for (const item of items) {
+        if (performance.now() - breath > TURN_MS) {
+          if (this.spent + worked() >= this.most) {
+            this.spent += worked();
+            throw new ReadingTooLong(out);
+          }
+          await more();
+          await breathe(REST_MS);
+          breath = performance.now();
+        }
+        const from = performance.now();
+        turn = now;
+        try {
+          out.push(read(item));
+        } catch (e) {
+          if (!now.over)
+            throw e;
+        } finally {
+          turn = null;
+          ran += performance.now() - from;
+        }
+        if (now.over)
+          break;
+      }
+      this.spent += worked();
+      if (!now.over)
+        return out;
+      this.asked = Math.max(0, ran - (whole - now.left));
+      if (this.spent >= this.most)
+        throw new ReadingTooLong(out);
+      await more();
+    }
+  }
+}
+
 // packages/ingest/src/text.ts
-var decoder = new TextDecoder("utf-8", { fatal: false });
+var decoder = new TextDecoder("utf-8", { fatal: false, ignoreBOM: true });
+var decoded = new WeakMap;
+var LARGE_JSON = 256 * 1024;
 
 // packages/ingest/src/mcp.ts
 var REMOTE_TYPES = new Set(["http", "sse", "streamable-http", "streamablehttp", "streamable_http"]);
 var REDACTED = "<redacted>";
-var SECRET_FLAG = /token|secret|passw|api[-_]?key|apikey|credential|private[-_]?key|^-+auth/i;
+var SECRET_FLAG = new RegExp(`${SECRET_NAME}|^-+auth`, "i");
 var LAUNCHERS = {
   npx: {
     packageFlags: ["-p", "--package"],
@@ -2208,25 +2421,6 @@ var WELL_KNOWN_SERVERS = [
   { name: "mongodb", packages: ["mongodb-mcp-server"] }
 ];
 
-// packages/ingest/src/limits.ts
-var UPLOAD_LIMITS = {
-  maxBytes: 50 * 1024 * 1024,
-  maxFiles: 2000,
-  entriesPerFile: 8,
-  maxPathLength: 512,
-  maxPathDepth: 32
-};
-var maxEntries = (limits) => limits.maxFiles * limits.entriesPerFile;
-
-class IngestError extends Error {
-  code;
-  constructor(code, detail) {
-    super(detail);
-    this.name = "IngestError";
-    this.code = code;
-  }
-}
-
 // packages/ingest/src/paths.ts
 var MAX_LINK_TARGET = 4096;
 function normalizeUploadPath(raw) {
@@ -2306,9 +2500,8 @@ function isSafeUploadPath(p, limits) {
   return segments.every((s, i) => s !== "" && s !== "." && s !== ".." && !isWindowsDeviceName(s) && !hasShortNameTilde(s) && (!endsWithDotOrSpace(s) || i === last && s.startsWith("._")));
 }
 function isLitterPath(p) {
-  const segments = p.toLowerCase().split("/");
-  const base = segments[segments.length - 1] ?? "";
-  return segments.includes(".git") || base === ".ds_store" || base === "thumbs.db" || base === "icon\r";
+  const path = `/${p.toLowerCase()}`;
+  return path.includes("/.git/") || path.endsWith("/.git") || path.endsWith("/.ds_store") || path.endsWith("/thumbs.db") || path.endsWith("/icon\r");
 }
 var isMacName = (path) => lastSegment(path).startsWith("._");
 var inMacFolder = (path) => /^__macosx(?:\/|$)/i.test(path);
@@ -3102,6 +3295,8 @@ function identityOfBlobs(files) {
 `)).digest("hex");
 }
 var NO_MCP = new Map;
+var serversOf = new WeakMap;
+var bundles = new WeakMap;
 
 // packages/agent-hook/src/litter.ts
 var u32 = (b, at2) => new DataView(b.buffer, b.byteOffset, b.byteLength).getUint32(at2);
