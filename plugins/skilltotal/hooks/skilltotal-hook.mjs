@@ -1714,7 +1714,6 @@ var breathe = async (rest = 0) => {
   await new Promise((next) => setImmediate(next));
   collect();
 };
-
 class ReadingLane {
   last = Promise.resolve();
   waiting = 0;
@@ -1741,7 +1740,7 @@ class ReadingLane {
     return null;
   }
 }
-var KEPT_BYTES = 64 * 1024 * 1024;
+var KEPT_BYTES = 32 * 1024 * 1024;
 
 class Reading {
   kept = new Map;
